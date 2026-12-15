@@ -2,19 +2,19 @@ name: CI
 
 on:
   push:
-    branches:
-      - '**'
+    branches: [master]
     paths-ignore:
       - 'README.md'
   pull_request:
     paths-ignore:
       - 'README.md'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && format('refs/heads/{0}', github.head_ref) || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

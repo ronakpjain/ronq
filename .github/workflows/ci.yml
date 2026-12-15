@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     name: ${{ matrix.os }} / ${{ matrix.cxx }}
@@ -24,16 +28,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install C++23 compiler
-        if: runner.os == 'Linux'
+      - name: Build and test
         run: |
           if ! command -v "${{ matrix.cxx }}" >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y g++-14
+            sudo apt-get install -y "${{ matrix.cxx }}"
           fi
-
-      - name: Build
-        run: make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" CXX="${{ matrix.cxx }}"
-
-      - name: Test
-        run: make test CXX="${{ matrix.cxx }}"
+          make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" test CXX="${{ matrix.cxx }}"

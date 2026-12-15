@@ -20,7 +20,7 @@ jobs:
           - os: ubuntu-24.04
             target: linux-x86_64
             cxx: g++-14
-          - os: macos-latest
+          - os: macos-26
             target: macos-arm64
             cxx: clang++
 
@@ -40,6 +40,7 @@ jobs:
       - name: Package binary
         run: |
           set -euo pipefail
+          test "$(uname -m)" = "${{ matrix.target == 'macos-arm64' && 'arm64' || 'x86_64' }}"
           pkg="ronq-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir -p "dist/$pkg"
           cp ronq README.md "dist/$pkg/"

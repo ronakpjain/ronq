@@ -42,15 +42,16 @@ Tagged releases (`v*`) publish prebuilt archives and a `SHA256SUMS` file:
 | `ronq-v0.1.0-linux-x86_64.tar.gz` | Linux x86_64, built on Ubuntu 24.04 |
 | `ronq-v0.1.0-macos-arm64.tar.gz` | macOS arm64 (Apple Silicon), built on macOS 26 |
 
-Verify and extract:
+Download your platform's archive and `SHA256SUMS`. Extract only after the
+checksum command prints `OK` for that archive:
 
 ```sh
 # Linux
-sha256sum -c SHA256SUMS
+grep '  ronq-v0.1.0-linux-x86_64.tar.gz$' SHA256SUMS | sha256sum -c -
 tar -xzf ronq-v0.1.0-linux-x86_64.tar.gz
 
 # macOS
-shasum -a 256 -c SHA256SUMS
+grep '  ronq-v0.1.0-macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -
 tar -xzf ronq-v0.1.0-macos-arm64.tar.gz
 ```
 
@@ -60,14 +61,8 @@ older or different distributions, build from source.
 
 ### macOS unsigned binary
 
-macOS release binaries are not code-signed or notarized. Gatekeeper may block
-the first run. After verifying the checksum, clear the quarantine attribute:
-
-```sh
-xattr -d com.apple.quarantine ./ronq
-```
-
-Alternatively allow it under System Settings -> Privacy & Security.
+macOS release binaries are not notarized or signed with a Developer ID.
+If Gatekeeper blocks the binary, you can build from source instead.
 
 ## Build from source
 

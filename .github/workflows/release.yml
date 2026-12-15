@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.os }} / ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            cxx: g++-14
+          - os: macos-latest
+            target: macos-arm64
+            cxx: clang++
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test optimized binary
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]] && ! command -v "${{ matrix.cxx }}" >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y "${{ matrix.cxx }}"
+          fi
+          make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" test \
+            CXX="${{ matrix.cxx }}" \
+            CXXFLAGS="-std=c++23 -Wall -Wextra -O2 -DNDEBUG"
+
+      - name: Package binary
+        run: |
+          set -euo pipefail
+          pkg="ronq-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir -p "dist/$pkg"
+          cp ronq README.md "dist/$pkg/"
+          tar -C dist -czf "dist/$pkg.tar.gz" "$pkg"
+          tar -tzf "dist/$pkg.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ronq-${{ matrix.target }}
+          path: dist/ronq-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          files=(*.tar.gz)
+          if [ "${#files[@]}" -ne 2 ]; then
+            echo "expected 2 release archives, found ${#files[@]}" >&2
+            exit 1
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
+            --title "ronq $GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag

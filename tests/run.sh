@@ -39,13 +39,50 @@ assert_contains() {
         pass "$label"
     else
         fail "$label (missing [$needle])"
-        printf '--- %s ---\n' "$file" >&2
+        printf '%s\n' "--- $file ---" >&2
+        cat "$file" >&2
+    fi
+}
+
+assert_line() {
+    label=$1
+    file=$2
+    expected=$3
+    if grep -Fxq -- "$expected" "$file"; then
+        pass "$label"
+    else
+        fail "$label (missing exact line [$expected])"
+        printf '%s\n' "--- $file ---" >&2
         cat "$file" >&2
     fi
 }
 
 strip_ansi() {
     perl -pe 's/\e\[[0-9;]*m//g' "$1"
+}
+
+# Poll for a marker file with a bounded number of 20ms sleeps.
+wait_for_file() {
+    file=$1
+    max_tries=$2
+    n=0
+    while [ ! -e "$file" ] && [ "$n" -lt "$max_tries" ]; do
+        sleep 0.02
+        n=$((n + 1))
+    done
+    [ -e "$file" ]
+}
+
+# Poll until every process in a process group is gone, with a bounded wait.
+wait_for_group_exit() {
+    pgid=$1
+    max_tries=$2
+    n=0
+    while kill -0 "-$pgid" 2>/dev/null && [ "$n" -lt "$max_tries" ]; do
+        sleep 0.02
+        n=$((n + 1))
+    done
+    ! kill -0 "-$pgid" 2>/dev/null
 }
 
 if [ ! -x "$BIN" ]; then
@@ -83,13 +120,14 @@ assert_contains "first raw command stderr" "$TMP_ROOT/plain" "[echo alpha; echo 
 assert_contains "second raw command stdout" "$TMP_ROOT/plain" "[echo beta] beta"
 
 # 4. Config mode: fg output unprefixed, bg output prefixed, exit code propagated.
+# The fg waits for bg's marker so bg output is never cut off by fg exiting early.
 CASE="$TMP_ROOT/config"
 mkdir -p "$CASE"
 cat >"$CASE/ronq.toml" <<'EOF'
 # demo config
 [configs.demo]
-bg = ["echo bg-out; echo bg-err >&2"]
-fg = "sleep 0.2; echo fg-out; exit 7"
+bg = "echo bg-out; echo bg-err >&2; touch bg-done"
+fg = "i=0; while [ ! -e bg-done ] && [ $i -lt 100 ]; do sleep 0.02; i=$((i+1)); done; echo fg-out; exit 7"
 EOF
 (
     cd "$CASE" || exit 1
@@ -97,22 +135,18 @@ EOF
 ) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
 assert_eq "fg exit code propagated" 7 "$?"
 strip_ansi "$TMP_ROOT/out" >"$TMP_ROOT/plain"
-assert_contains "fg output is unprefixed" "$TMP_ROOT/plain" "fg-out"
-if grep -Fq "[fg-out]" "$TMP_ROOT/plain"; then
-    fail "fg output should not have a command prefix"
-else
-    pass "fg output has no command prefix"
-fi
+assert_line "fg output is unprefixed exact line" "$TMP_ROOT/plain" "fg-out"
 assert_contains "bg stdout is prefixed" "$TMP_ROOT/plain" "[bg:demo] bg-out"
 assert_contains "bg stderr is prefixed" "$TMP_ROOT/plain" "[bg:demo] bg-err"
 
-# 5. Multiple background commands get distinct suffixed labels.
+# 5. Multiple background commands get distinct suffixed labels. The fg waits for
+# both bg markers instead of relying on a fixed sleep.
 CASE="$TMP_ROOT/config-multi-bg"
 mkdir -p "$CASE"
 cat >"$CASE/ronq.toml" <<'EOF'
 [configs.multi]
-bg = ["echo one", "sleep 0.05; echo two"]
-fg = "sleep 0.3"
+bg = ["echo one; touch bg1-done", "echo two; touch bg2-done"]
+fg = "i=0; while [ $i -lt 100 ]; do [ -e bg1-done ] && [ -e bg2-done ] && break; sleep 0.02; i=$((i+1)); done"
 EOF
 (
     cd "$CASE" || exit 1
@@ -174,44 +208,70 @@ EOF
 assert_eq "missing fg exits 1" 1 "$?"
 assert_contains "missing fg error names config" "$TMP_ROOT/err" "config 'x' is missing required non-empty 'fg'"
 
-# 9. Background processes are terminated when the foreground exits.
+# 9. Background process groups are terminated when the foreground exits. The fg
+# waits for the bg to start; the bg would touch bg-survived after 3s if it kept
+# running, leaving enough time to detect a leaked group without a sleep race.
 CASE="$TMP_ROOT/cleanup"
 mkdir -p "$CASE"
 cat >"$CASE/ronq.toml" <<'EOF'
 [configs.cleanup]
-bg = "sleep 0.4; touch bg-survived"
-fg = "sleep 0.1"
+bg = "echo $$ > bg.pid; touch bg-started; sleep 3; touch bg-survived"
+fg = "i=0; while [ ! -e bg-started ] && [ $i -lt 100 ]; do sleep 0.02; i=$((i+1)); done"
 EOF
 (
     cd "$CASE" || exit 1
     "$BIN" cleanup
 ) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
 assert_eq "cleanup config exits 0" 0 "$?"
-sleep 0.6
-if [ -e "$CASE/bg-survived" ]; then
-    fail "background process should be terminated after fg exits"
+BG_PID=$(cat "$CASE/bg.pid" 2>/dev/null)
+if [ -z "$BG_PID" ]; then
+    fail "background process did not write its pid"
 else
-    pass "background process terminated after fg exits"
+    if wait_for_group_exit "$BG_PID" 150; then
+        pass "background process group terminated after fg exits"
+    else
+        fail "background process group still alive after fg exits"
+        kill -KILL "-$BG_PID" 2>/dev/null || true
+    fi
+    if [ -e "$CASE/bg-survived" ]; then
+        fail "background command kept running after fg exits"
+    else
+        pass "background command did not run past fg exit"
+    fi
 fi
 
-# 10. SIGTERM is forwarded to the foreground group and reflected in exit code.
+# 10. SIGTERM sent to ronq is forwarded to the foreground process group. The
+# subshell execs ronq so the signaled pid is ronq itself, not a wrapper shell.
+# Wait for the foreground to write a readiness marker, then require the fg trap
+# to touch a marker and re-raise TERM (so ronq reports 128+15).
 CASE="$TMP_ROOT/signal"
 mkdir -p "$CASE"
 cat >"$CASE/ronq.toml" <<'EOF'
 [configs.signal]
 bg = "sleep 5"
-fg = "sleep 5"
+fg = "trap 'touch fg-sigterm; trap - TERM; kill -TERM $$' TERM; echo ready > fg-ready; n=0; while [ $n -lt 200 ]; do sleep 0.02; n=$((n+1)); done; exit 99"
 EOF
 (
     cd "$CASE" || exit 1
-    "$BIN" signal
+    exec "$BIN" signal
 ) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" &
 PID=$!
-sleep 0.3
-kill -TERM "$PID" 2>/dev/null
-wait "$PID"
-RC=$?
-assert_eq "SIGTERM exits as 128+15" 143 "$RC"
+if ! wait_for_file "$CASE/fg-ready" 150; then
+    kill -KILL "$PID" 2>/dev/null || true
+    wait "$PID" 2>/dev/null || true
+    fail "signal foreground did not become ready"
+else
+    pass "signal foreground ready"
+    kill -TERM "$PID" 2>/dev/null || true
+    wait "$PID"
+    RC=$?
+    assert_eq "SIGTERM exits as 128+15" 143 "$RC"
+    if [ -e "$CASE/fg-sigterm" ]; then
+        pass "SIGTERM reached foreground trap"
+    else
+        fail "foreground trap marker missing"
+    fi
+fi
 
 if [ "$FAILURES" -ne 0 ]; then
     printf '\n%d test(s) failed\n' "$FAILURES" >&2

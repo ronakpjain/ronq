@@ -18,11 +18,14 @@ DEP := $(OBJ:.o=.d)
 
 BIN := ronq
 
-.PHONY: all build clean
+.PHONY: all build clean test
 
 all: build
 
 build: $(BIN)
+
+test: build
+	./tests/run.sh
 
 $(BIN): $(OBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $^

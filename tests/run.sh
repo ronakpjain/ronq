@@ -273,6 +273,93 @@ else
     fi
 fi
 
+# 11. --help prints usage on stdout and exits 0.
+CASE="$TMP_ROOT/help"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --help
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--help exits 0" 0 "$?"
+assert_contains "--help prints usage on stdout" "$TMP_ROOT/out" "Usage:"
+assert_contains "--help documents list" "$TMP_ROOT/out" "--list"
+
+# 12. --list prints sorted config names one per line.
+CASE="$TMP_ROOT/list"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.zeta]
+fg = "true"
+[configs.alpha]
+fg = "true"
+[configs.middle]
+fg = "true"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" --list
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--list exits 0" 0 "$?"
+printf 'alpha\nmiddle\nzeta\n' >"$TMP_ROOT/expected"
+if cmp -s "$TMP_ROOT/expected" "$TMP_ROOT/out"; then
+    pass "--list prints sorted config names one per line"
+else
+    fail "--list output mismatch"
+    cat "$TMP_ROOT/out" >&2
+fi
+
+# 13. --list errors for missing and invalid config files.
+CASE="$TMP_ROOT/list-missing"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --list
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--list missing config exits 1" 1 "$?"
+assert_contains "--list missing config reports error" "$TMP_ROOT/err" "Error: Failed to read ronq.toml"
+CASE="$TMP_ROOT/list-invalid"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[bad]
+fg = "true"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" --list
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--list invalid config exits 1" 1 "$?"
+assert_contains "--list invalid config reports line" "$TMP_ROOT/err" "ronq.toml:1: unsupported section [bad]"
+
+# 14. -- is a literal raw escape: matching config names and flags stay raw.
+CASE="$TMP_ROOT/literal"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.true]
+fg = "echo from-config"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" -- true
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "-- literal raw command exits 0" 0 "$?"
+if grep -Fq "from-config" "$TMP_ROOT/out"; then
+    fail "-- literal accidentally ran matching config"
+else
+    pass "-- literal bypasses matching config"
+fi
+(
+    cd "$CASE" || exit 1
+    "$BIN" -- "--list"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "-- literal flag-like raw command exits 0" 0 "$?"
+strip_ansi "$TMP_ROOT/out" >"$TMP_ROOT/plain"
+assert_contains "-- literal keeps --list as raw command" "$TMP_ROOT/plain" "[--list]"
+if grep -Fq "Options (recognized" "$TMP_ROOT/out"; then
+    fail "-- literal triggered help"
+else
+    pass "-- literal did not trigger help"
+fi
+
 if [ "$FAILURES" -ne 0 ]; then
     printf '\n%d test(s) failed\n' "$FAILURES" >&2
     exit 1

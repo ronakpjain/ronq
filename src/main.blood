@@ -1,14 +1,42 @@
 namespace ronq
 
-fn print_usage(argv0: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("Usage:")
-    std.sys.Stdio.eprintln("  $argv0 <command1> [command2 ...]")
-    std.sys.Stdio.eprintln("  $argv0 <config-name>")
-    std.sys.Stdio.eprintln("")
-    std.sys.Stdio.eprintln("Config file (optional): ./ronq.toml")
-    std.sys.Stdio.eprintln("  [configs.<name>]")
-    std.sys.Stdio.eprintln("  bg = \"<optional command>\" or [\"cmd1\", \"cmd2\"]")
-    std.sys.Stdio.eprintln("  fg = \"<required command>\"")
+fn write_stdout_line(line: str) needs { std.sys.Stdio } {
+    let text = line.clone()
+    text.push("\n")
+    let bytes = std.bytes.of_str(text)
+    let _ = try {
+        std.sys.Stdio.write_out(bytes.view_of())?
+        true
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => false,
+    }
+}
+
+fn print_usage(argv0: str, to_stdout: bool) needs { std.sys.Stdio } {
+    let lines = Vec.new<str>()
+    lines.push("Usage:")
+    lines.push("  $argv0 <command1> [command2 ...]")
+    lines.push("  $argv0 <config-name>")
+    lines.push("  $argv0 --list")
+    lines.push("  $argv0 --help")
+    lines.push("  $argv0 -- <literal raw command> [command2 ...]")
+    lines.push("")
+    lines.push("Options (recognized before the first command):")
+    lines.push("  --help       Print this help and exit 0")
+    lines.push("  --list       Print sorted config names from ./ronq.toml")
+    lines.push("  --           Treat all remaining arguments as literal raw commands")
+    lines.push("")
+    lines.push("Config file (optional): ./ronq.toml")
+    lines.push("  [configs.<name>]")
+    lines.push("  bg = \"<optional command>\" or [\"cmd1\", \"cmd2\"]")
+    lines.push("  fg = \"<required command>\"")
+    for line in lines {
+        if to_stdout {
+            write_stdout_line(line)
+        } else {
+            std.sys.Stdio.eprintln(line)
+        }
+    }
 }
 
 pub fn main() -> u8 needs {
@@ -30,7 +58,7 @@ pub fn main() -> u8 needs {
 
     let raw_args = std.os.args()
     if raw_args.is_empty() {
-        print_usage(argv0)
+        print_usage(argv0, false)
         return 1
     }
 
@@ -40,7 +68,35 @@ pub fn main() -> u8 needs {
         args.push(move arg)
     }
 
-    let resolution = ronq.config.cli.resolve_cli(args)
+    let parsed = ronq.config.cli.parse_cli(args)
+    if parsed.help {
+        print_usage(argv0, true)
+        return 0
+    }
+    if parsed.list {
+        if !parsed.operands.is_empty() {
+            std.sys.Stdio.eprintln("Error: --list does not take command arguments")
+            return 1
+        }
+        return match ronq.config.cli.list_configs() {
+            .Ok(names) => {
+                for name in names {
+                    write_stdout_line(name)
+                }
+                0
+            },
+            .Err(message) => {
+                std.sys.Stdio.eprintln("Error: $message")
+                1
+            },
+        }
+    }
+    if parsed.operands.is_empty() {
+        std.sys.Stdio.eprintln("Error: missing arguments")
+        return 1
+    }
+
+    let resolution = ronq.config.cli.resolve_operands(parsed.operands, parsed.literal)
     match resolution {
         .Error { message } => {
             std.sys.Stdio.eprintln("Error: $message")

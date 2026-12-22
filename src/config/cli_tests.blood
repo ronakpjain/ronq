@@ -148,3 +148,101 @@ test "property: raw arguments round-trip in order" {
         }
     }
 }
+
+test "parse_cli recognizes help and list only before operands" {
+    let help = ronq.config.cli.parse_cli(["ronq", "--help"])
+    assert help.help
+    assert !help.list
+    assert help.operands.is_empty()
+
+    let listed = ronq.config.cli.parse_cli(["ronq", "--list"])
+    assert listed.list
+    assert !listed.help
+    assert listed.operands.is_empty()
+
+    let trailing = ronq.config.cli.parse_cli(["ronq", "echo hi", "--list", "--help"])
+    assert !trailing.list
+    assert !trailing.help
+    assert trailing.operands.len() == 3u64
+    assert trailing.operands[0] == "echo hi"
+    assert trailing.operands[1] == "--list"
+    assert trailing.operands[2] == "--help"
+}
+
+test "parse_cli treats double dash as literal raw escape" {
+    let escaped = ronq.config.cli.parse_cli(["ronq", "--", "--list"])
+    assert escaped.literal
+    assert !escaped.list
+    assert escaped.operands.len() == 1u64
+    assert escaped.operands[0] == "--list"
+
+    let mixed = ronq.config.cli.parse_cli(["ronq", "--help", "--", "echo hi", "--list"])
+    assert mixed.help
+    assert mixed.literal
+    assert mixed.operands.len() == 2u64
+    assert mixed.operands[0] == "echo hi"
+    assert mixed.operands[1] == "--list"
+}
+
+test "list_configs returns sorted names from ronq.toml" {
+    provide { std.sys.MemFs } {
+        let written = try {
+            std.sys.write_text("ronq.toml", "[configs.zeta]\nfg = \"true\"\n[configs.alpha]\nfg = \"true\"\n[configs.middle]\nfg = \"true\"\n")?
+            true
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => false,
+        }
+        assert written
+        match ronq.config.cli.list_configs() {
+            .Ok(names) => {
+                assert names.len() == 3u64
+                assert names[0] == "alpha"
+                assert names[1] == "middle"
+                assert names[2] == "zeta"
+            },
+            .Err(_) => assert false,
+        }
+    }
+}
+
+test "list_configs reports missing and invalid files" {
+    provide { std.sys.MemFs } {
+        match ronq.config.cli.list_configs() {
+            .Err(message) => assert message == "Failed to read ronq.toml",
+            .Ok(_) => assert false,
+        }
+        let written = try {
+            std.sys.write_text("ronq.toml", "[bad]\nfg = \"true\"\n")?
+            true
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => false,
+        }
+        assert written
+        match ronq.config.cli.list_configs() {
+            .Err(message) => assert message == "ronq.toml:1: unsupported section [bad] (expected [configs.<name>])",
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "literal resolution forces raw even when a config name matches" {
+    let text = "[configs.demo]\nfg = \"echo from-config\"\n"
+    match ronq.config.cli.resolve_operands_with(["demo"], .Some(text.clone()), false) {
+        .Config { name, config } => {
+            assert name == "demo"
+            assert config.fg == "echo from-config"
+        },
+        _ => assert false,
+    }
+    match ronq.config.cli.resolve_operands_with(["demo"], .Some(text.clone()), true) {
+        .Raw { commands } => {
+            assert commands.len() == 1u64
+            assert commands[0] == "demo"
+        },
+        _ => assert false,
+    }
+    match ronq.config.cli.resolve_operands_with([], .None, true) {
+        .Error { message } => assert message == "missing arguments",
+        _ => assert false,
+    }
+}

@@ -33,6 +33,24 @@ command exits. ronq exits with the foreground command's exit status in config
 mode. A single argument matching a config name runs that config; otherwise it
 is treated as a raw command.
 
+### Options
+
+Options are recognized only before the first command operand; everything from
+the first normal argument onward is preserved as a command. `--` stops option
+parsing and treats all remaining arguments as literal raw commands, even if one
+matches a config name or looks like an option.
+
+```sh
+./ronq --help        # print usage to stdout and exit 0
+./ronq --list        # print sorted config names from ./ronq.toml, one per line
+./ronq -- <cmd> ...  # literal raw commands (skip config-name matching)
+```
+
+`--list` reads `./ronq.toml` and exits 1 with an error if the file is missing
+or invalid; it does not take command arguments. `--help` takes precedence over
+other flags and operands. `--` with no operands is rejected as missing
+arguments.
+
 ## Install from a release
 
 Tagged releases (`v*`) publish prebuilt archives and a `SHA256SUMS` file:

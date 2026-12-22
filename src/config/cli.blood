@@ -1,5 +1,50 @@
 namespace ronq.config.cli
 
+/// Parsed command-line options and preserved operands.
+pub struct CliOptions {
+    pub help: bool,
+    pub list: bool,
+    pub literal: bool,
+    pub operands: Vec<str>,
+}
+
+/// Parse leading options; operands and `--` literal tails are preserved.
+pub fn parse_cli(args: [str]) -> CliOptions {
+    let options = CliOptions {
+        help: false,
+        list: false,
+        literal: false,
+        operands: Vec.new(),
+    }
+    let parsing_options = true
+    let i: u64 = 1u64
+    while i < args.len() {
+        let arg = args[i]
+        if parsing_options {
+            if arg == "--" {
+                parsing_options = false
+                options.literal = true
+                i += 1u64
+                continue
+            }
+            if arg == "--help" {
+                options.help = true
+                i += 1u64
+                continue
+            }
+            if arg == "--list" {
+                options.list = true
+                i += 1u64
+                continue
+            }
+            parsing_options = false
+        }
+        options.operands.push(arg.clone())
+        i += 1u64
+    }
+    options
+}
+
 fn commands_from(args: [str]) -> Vec<str> {
     let commands = Vec.new<str>()
     for i in 1..args.len() {
@@ -8,9 +53,16 @@ fn commands_from(args: [str]) -> Vec<str> {
     commands
 }
 
-fn from_configs(args: [str], configs: ronq.config.types.ConfigMap) -> ronq.config.types.Resolution {
-    let commands = commands_from(args)
-    if commands.len() != 1 || configs.len() == 0u64 {
+fn commands_from_operands(operands: [str]) -> Vec<str> {
+    let commands = Vec.new<str>()
+    for i in 0..operands.len() {
+        commands.push(operands[i].clone())
+    }
+    commands
+}
+
+fn select_config(move commands: Vec<str>, configs: ronq.config.types.ConfigMap) -> ronq.config.types.Resolution {
+    if commands.len() != 1u64 || configs.len() == 0u64 {
         return .Raw { commands }
     }
     let key = commands[0].clone()
@@ -23,44 +75,90 @@ fn from_configs(args: [str], configs: ronq.config.types.ConfigMap) -> ronq.confi
     .Raw { commands }
 }
 
-/// Resolve arguments against already-loaded config text when present.
-pub fn resolve_cli_with(args: [str], config_text: Option<str>) -> ronq.config.types.Resolution {
-    if args.len() < 2 {
+fn from_configs(args: [str], configs: ronq.config.types.ConfigMap) -> ronq.config.types.Resolution {
+    select_config(move commands_from(args), configs)
+}
+
+/// Sorted config names from a parsed config map.
+pub fn sorted_names(configs: ronq.config.types.ConfigMap) -> Vec<str> {
+    let names = Vec.new<str>()
+    for entry in configs.entries {
+        names.push(entry.name.clone())
+    }
+    names.sort()
+    names
+}
+
+/// Load `./ronq.toml` and return its sorted config names.
+pub fn list_configs() -> Result<Vec<str>, str> needs { std.sys.Fs } {
+    match ronq.config.parser.load_configs_from_file("ronq.toml") {
+        .Ok(configs) => .Ok(sorted_names(configs)),
+        .Err(message) => .Err(message),
+    }
+}
+
+/// Resolve operands against already-loaded config text when present.
+pub fn resolve_operands_with(operands: [str], config_text: Option<str>, literal: bool) -> ronq.config.types.Resolution {
+    if operands.is_empty() {
         return .Error { message: "missing arguments" }
     }
-
+    let commands = commands_from_operands(operands)
+    if literal || commands.len() != 1u64 {
+        return .Raw { commands }
+    }
     if config_text is .Some(text) {
         let configs = match ronq.config.parser.parse_configs_text(text) {
             .Ok(configs) => configs,
             .Err(message) => return .Error { message },
         }
-        return from_configs(args, configs)
+        return select_config(move commands, configs)
     }
-
-    .Raw { commands: commands_from(args) }
+    .Raw { commands }
 }
 
-/// Resolve command-line arguments, reading `./ronq.toml` when needed.
-pub fn resolve_cli(args: [str]) -> ronq.config.types.Resolution needs { std.sys.Fs } {
-    if args.len() < 2 {
+/// Resolve operands, reading `./ronq.toml` when needed.
+pub fn resolve_operands(operands: [str], literal: bool) -> ronq.config.types.Resolution needs { std.sys.Fs } {
+    if operands.is_empty() {
         return .Error { message: "missing arguments" }
     }
-
-    if args.len() != 2 {
-        return .Raw { commands: commands_from(args) }
+    let commands = commands_from_operands(operands)
+    if literal || commands.len() != 1u64 {
+        return .Raw { commands }
     }
-
     let exists = try {
         std.sys.Fs.exists("ronq.toml")?
     } catch {
         std.sys.IoError { kind: _, path: _ } => false,
     }
     if !exists {
-        return resolve_cli_with(args, .None)
+        return .Raw { commands }
     }
-
     match ronq.config.parser.load_configs_from_file("ronq.toml") {
-        .Ok(configs) => from_configs(args, configs),
+        .Ok(configs) => select_config(move commands, configs),
         .Err(message) => .Error { message },
     }
+}
+
+/// Resolve arguments against already-loaded config text when present.
+pub fn resolve_cli_with(args: [str], config_text: Option<str>) -> ronq.config.types.Resolution {
+    if args.len() < 2u64 {
+        return .Error { message: "missing arguments" }
+    }
+    let operands = Vec.new<str>()
+    for i in 1..args.len() {
+        operands.push(args[i].clone())
+    }
+    resolve_operands_with(operands, config_text, false)
+}
+
+/// Resolve command-line arguments, reading `./ronq.toml` when needed.
+pub fn resolve_cli(args: [str]) -> ronq.config.types.Resolution needs { std.sys.Fs } {
+    if args.len() < 2u64 {
+        return .Error { message: "missing arguments" }
+    }
+    let operands = Vec.new<str>()
+    for i in 1..args.len() {
+        operands.push(args[i].clone())
+    }
+    resolve_operands(operands, false)
 }

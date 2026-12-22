@@ -3,10 +3,18 @@ namespace ronq.config.commands
 /// Path to the per-directory configuration file.
 pub const CONFIG_PATH: str = "ronq.toml"
 
+/// Minimal valid configuration written by `--init`.
+pub const STARTER_CONFIG: str = "# ronq.toml\n[configs.dev]\nfg = \"echo hello\"\n"
+
 /// Result of validating `ronq.toml`.
 pub struct CheckReport {
     pub path: str,
     pub config_count: u64,
+}
+
+/// Result of creating a starter `ronq.toml`.
+pub struct InitReport {
+    pub path: str,
 }
 
 /// Validate `ronq.toml` without executing any configured commands.
@@ -46,6 +54,50 @@ pub fn run_check() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             } else {
                 "${report.path}: ${report.config_count} configs valid\n"
             }
+            if write_stdout(line) { 0u8 } else { 1u8 }
+        },
+        .Err(message) => {
+            std.sys.Stdio.eprintln("Error: $message")
+            1u8
+        },
+    }
+}
+
+/// Create a starter `ronq.toml`, refusing to overwrite any existing entry.
+pub fn init() -> Result<InitReport, str> needs { std.sys.Fs } {
+    let path = CONFIG_PATH
+    let fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.CreateNew)?
+    } catch {
+        std.sys.IoError { kind: .Exists, path: _ } => return .Err("$path already exists; refusing to overwrite"),
+        std.sys.IoError { kind: _, path: _ } => return .Err("Failed to create $path"),
+    }
+
+    let wrote = try {
+        std.sys.Fs.write_all(fd, STARTER_CONFIG)?
+        true
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => false,
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if !wrote {
+        let _ = try {
+            std.sys.Fs.remove(path)?
+            true
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => false,
+        }
+        return .Err("Failed to write $path")
+    }
+
+    .Ok(InitReport { path: path.clone() })
+}
+
+/// Create a starter `ronq.toml`, printing a report and returning the process exit code.
+pub fn run_init() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    match init() {
+        .Ok(report) => {
+            let line = "Created ${report.path}\n"
             if write_stdout(line) { 0u8 } else { 1u8 }
         },
         .Err(message) => {

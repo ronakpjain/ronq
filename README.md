@@ -131,6 +131,15 @@ Validate `./ronq.toml` without running any configured commands:
 The command exits non-zero when `ronq.toml` is missing or invalid, and reports
 the number of valid configs on success.
 
+Create a minimal starter `./ronq.toml`:
+
+```sh
+./ronq --init
+```
+
+The file is created atomically with exclusive creation. Existing files and
+symlinks are never overwritten; `--init` reports an error instead.
+
 ## Install from a release
 
 Tagged releases (`v*`) publish prebuilt archives and a `SHA256SUMS` file:

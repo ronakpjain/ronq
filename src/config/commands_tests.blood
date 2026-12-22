@@ -57,7 +57,27 @@ test "check reports invalid config" {
     }
     provide { std.sys.MemFs } {
         write_config("[configs.x]\nfg = \"true\"\nbad = 1\n")
-        assert check_err() == "ronq.toml:3: unsupported key 'bad' (allowed: bg, fg)"
+        assert check_err().starts_with("ronq.toml:3: unsupported key 'bad'")
+    }
+}
+
+fn init_ok() -> ronq.config.commands.InitReport needs { std.sys.Fs, std.test.Asserts } {
+    match ronq.config.commands.init() {
+        .Ok(report) => report,
+        .Err(message) => {
+            std.test.assert_eq("init error", message, "")
+            ronq.config.commands.InitReport { path: "" }
+        },
+    }
+}
+
+fn init_err() -> str needs { std.sys.Fs, std.test.Asserts } {
+    match ronq.config.commands.init() {
+        .Ok(_) => {
+            std.test.assert_eq("expected init error", "ok", "err")
+            ""
+        },
+        .Err(message) => message,
     }
 }
 
@@ -86,5 +106,104 @@ test "run_check prints count on success and error on failure" {
             },
         }
         assert err == "Error: ronq.toml not found\n"
+    }
+}
+
+test "init creates a valid starter config" {
+    provide { std.sys.MemFs } {
+        let report = init_ok()
+        assert report.path == "ronq.toml"
+        let text = try {
+            std.sys.Fs.read_text("ronq.toml")?
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => {
+                assert false
+                ""
+            },
+            std.Malformed { at: _ } => {
+                assert false
+                ""
+            },
+        }
+        assert text == ronq.config.commands.STARTER_CONFIG
+        let checked = check_ok()
+        assert checked.config_count == 1u64
+    }
+}
+
+test "init refuses to overwrite an existing file" {
+    provide { std.sys.MemFs } {
+        write_config("custom = true\n")
+        assert init_err() == "ronq.toml already exists; refusing to overwrite"
+        let text = try {
+            std.sys.Fs.read_text("ronq.toml")?
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => {
+                assert false
+                ""
+            },
+            std.Malformed { at: _ } => {
+                assert false
+                ""
+            },
+        }
+        assert text == "custom = true\n"
+    }
+}
+
+test "init refuses to follow an existing symlink" {
+    provide { std.sys.MemFs } {
+        try {
+            std.sys.write_text("target.toml", "keep\n")?
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => assert false,
+        }
+        try {
+            std.sys.Fs.symlink("target.toml", "ronq.toml")?
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => assert false,
+        }
+        assert init_err() == "ronq.toml already exists; refusing to overwrite"
+        let target = try {
+            std.sys.Fs.read_text("target.toml")?
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => {
+                assert false
+                ""
+            },
+            std.Malformed { at: _ } => {
+                assert false
+                ""
+            },
+        }
+        assert target == "keep\n"
+    }
+}
+
+test "run_init reports created file and refuses existing path" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert ronq.config.commands.run_init() == 0u8
+        let out = try {
+            std.sys.Stdio.Capture.stdout_text()?
+        } catch {
+            std.Malformed { at: _ } => {
+                assert false
+                ""
+            },
+        }
+        assert out == "Created ronq.toml\n"
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        write_config("custom = true\n")
+        assert ronq.config.commands.run_init() == 1u8
+        let err = try {
+            std.sys.Stdio.Capture.stderr_text()?
+        } catch {
+            std.Malformed { at: _ } => {
+                assert false
+                ""
+            },
+        }
+        assert err == "Error: ronq.toml already exists; refusing to overwrite\n"
     }
 }

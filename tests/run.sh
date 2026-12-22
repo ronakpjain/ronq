@@ -748,6 +748,72 @@ else
     pass "--check invalid does not execute configured commands"
 fi
 
+# 14. --init creates a minimal starter config that passes --check.
+CASE="$TMP_ROOT/init-create"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --init
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--init create exits 0" 0 "$?"
+assert_contains "--init reports created file" "$TMP_ROOT/out" "Created ronq.toml"
+if grep -Fq "hello" "$TMP_ROOT/out" "$TMP_ROOT/err"; then
+    fail "--init executed configured command"
+else
+    pass "--init does not execute configured commands"
+fi
+(
+    cd "$CASE" || exit 1
+    "$BIN" --check
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--init starter passes --check" 0 "$?"
+assert_contains "--init starter has one config" "$TMP_ROOT/out" "ronq.toml: 1 config valid"
+
+# 15. --init refuses to overwrite an existing file.
+CASE="$TMP_ROOT/init-existing"
+mkdir -p "$CASE"
+printf 'keep = "me"\n' >"$CASE/ronq.toml"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --init
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--init existing exits 1" 1 "$?"
+assert_contains "--init existing reports refusal" "$TMP_ROOT/err" "already exists"
+assert_eq "--init existing content unchanged" 'keep = "me"' "$(cat "$CASE/ronq.toml")"
+
+# 16. --init never follows or overwrites a symlink, including a dangling one.
+CASE="$TMP_ROOT/init-symlink"
+mkdir -p "$CASE"
+printf 'target-content\n' >"$CASE/target.toml"
+ln -s target.toml "$CASE/ronq.toml"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --init
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--init symlink exits 1" 1 "$?"
+assert_contains "--init symlink reports refusal" "$TMP_ROOT/err" "already exists"
+if [ -L "$CASE/ronq.toml" ]; then
+    pass "--init symlink preserved"
+else
+    fail "--init symlink was replaced"
+fi
+assert_eq "--init symlink target unchanged" "target-content" "$(cat "$CASE/target.toml")"
+
+CASE="$TMP_ROOT/init-dangling-symlink"
+mkdir -p "$CASE"
+ln -s missing-target.toml "$CASE/ronq.toml"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --init
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--init dangling symlink exits 1" 1 "$?"
+assert_contains "--init dangling symlink reports refusal" "$TMP_ROOT/err" "already exists"
+if [ -L "$CASE/ronq.toml" ] && [ ! -e "$CASE/missing-target.toml" ]; then
+    pass "--init dangling symlink not followed"
+else
+    fail "--init dangling symlink was followed or replaced"
+fi
+
 if [ "$FAILURES" -ne 0 ]; then
     printf '\n%d test(s) failed\n' "$FAILURES" >&2
     exit 1

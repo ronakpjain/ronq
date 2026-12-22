@@ -360,6 +360,96 @@ else
     pass "-- literal did not trigger help"
 fi
 
+# 15. --dry-run previews raw commands without spawning them.
+CASE="$TMP_ROOT/dry-raw"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --dry-run "touch raw-marker" "echo second"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--dry-run raw exits 0" 0 "$?"
+printf 'raw: touch raw-marker\nraw: echo second\n' >"$TMP_ROOT/expected"
+if cmp -s "$TMP_ROOT/expected" "$TMP_ROOT/out"; then
+    pass "--dry-run labels raw commands"
+else
+    fail "--dry-run raw preview mismatch"
+    cat "$TMP_ROOT/out" >&2
+fi
+if [ -e "$CASE/raw-marker" ]; then
+    fail "--dry-run spawned a raw command"
+else
+    pass "--dry-run did not spawn raw commands"
+fi
+
+# 16. --dry-run previews fg and bg config commands without spawning them.
+CASE="$TMP_ROOT/dry-config"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.demo]
+bg = ["touch bg1-marker", "touch bg2-marker"]
+fg = "touch fg-marker"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" --dry-run demo
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--dry-run config exits 0" 0 "$?"
+printf 'fg: touch fg-marker\nbg: touch bg1-marker\nbg: touch bg2-marker\n' >"$TMP_ROOT/expected"
+if cmp -s "$TMP_ROOT/expected" "$TMP_ROOT/out"; then
+    pass "--dry-run labels fg and bg config commands"
+else
+    fail "--dry-run config preview mismatch"
+    cat "$TMP_ROOT/out" >&2
+fi
+if [ -e "$CASE/fg-marker" ] || [ -e "$CASE/bg1-marker" ] || [ -e "$CASE/bg2-marker" ]; then
+    fail "--dry-run spawned a config command"
+else
+    pass "--dry-run did not spawn config commands"
+fi
+
+# 17. --dry-run -- keeps literal raw operands and rejects missing operands.
+CASE="$TMP_ROOT/dry-literal"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.true]
+fg = "touch config-marker"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" --dry-run -- true
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--dry-run -- literal exits 0" 0 "$?"
+printf 'raw: true\n' >"$TMP_ROOT/expected"
+if cmp -s "$TMP_ROOT/expected" "$TMP_ROOT/out"; then
+    pass "--dry-run -- previews literal raw commands"
+else
+    fail "--dry-run -- literal preview mismatch"
+    cat "$TMP_ROOT/out" >&2
+fi
+if [ -e "$CASE/config-marker" ]; then
+    fail "--dry-run -- ran matching config"
+else
+    pass "--dry-run -- bypassed matching config"
+fi
+(
+    cd "$CASE" || exit 1
+    "$BIN" --dry-run
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--dry-run missing operands exits 1" 1 "$?"
+assert_contains "--dry-run missing operands reports error" "$TMP_ROOT/err" "Error: missing arguments"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --dry-run --
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--dry-run -- missing operands exits 1" 1 "$?"
+assert_contains "--dry-run -- missing operands reports error" "$TMP_ROOT/err" "Error: missing arguments"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --list --dry-run
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--list with --dry-run exits 1" 1 "$?"
+assert_contains "--list with --dry-run reports conflict" "$TMP_ROOT/err" "--list cannot be combined with --dry-run"
+
 if [ "$FAILURES" -ne 0 ]; then
     printf '\n%d test(s) failed\n' "$FAILURES" >&2
     exit 1

@@ -246,3 +246,22 @@ test "literal resolution forces raw even when a config name matches" {
         _ => assert false,
     }
 }
+
+test "parse_cli recognizes dry_run before operands and preserves literal tail" {
+    let dry = ronq.config.cli.parse_cli(["ronq", "--dry-run", "echo hi"])
+    assert dry.dry_run
+    assert dry.operands.len() == 1u64
+    assert dry.operands[0] == "echo hi"
+
+    let literal = ronq.config.cli.parse_cli(["ronq", "--dry-run", "--", "--strict"])
+    assert literal.dry_run
+    assert literal.literal
+    assert literal.operands.len() == 1u64
+    assert literal.operands[0] == "--strict"
+
+    let after = ronq.config.cli.parse_cli(["ronq", "--dry-run", "echo hi", "--list"])
+    assert after.dry_run
+    assert !after.list
+    assert after.operands.len() == 2u64
+    assert after.operands[1] == "--list"
+}

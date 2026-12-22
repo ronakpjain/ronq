@@ -41,15 +41,33 @@ parsing and treats all remaining arguments as literal raw commands, even if one
 matches a config name or looks like an option.
 
 ```sh
-./ronq --help        # print usage to stdout and exit 0
-./ronq --list        # print sorted config names from ./ronq.toml, one per line
-./ronq -- <cmd> ...  # literal raw commands (skip config-name matching)
+./ronq --help          # print usage to stdout and exit 0
+./ronq --list          # print sorted config names from ./ronq.toml, one per line
+./ronq --dry-run demo  # preview resolved commands without spawning anything
+./ronq -- <cmd> ...    # literal raw commands (skip config-name matching)
 ```
 
 `--list` reads `./ronq.toml` and exits 1 with an error if the file is missing
-or invalid; it does not take command arguments. `--help` takes precedence over
-other flags and operands. `--` with no operands is rejected as missing
-arguments.
+or invalid; it does not take command arguments and cannot be combined with
+`--dry-run`. `--help` takes precedence over other flags and operands.
+
+`--dry-run` resolves raw commands or a config and prints one line per command,
+labeling each with `raw:`, `fg:`, or `bg:` (foreground first, then background
+commands in config order) without spawning any process:
+
+```text
+$ ./ronq --dry-run "echo hi"
+raw: echo hi
+$ ./ronq --dry-run dev
+fg: npm run dev
+bg: python3 -m http.server
+```
+
+`--dry-run` rejects missing operands (including `--dry-run --`) and still
+reports missing or invalid config files and parse errors. It combines with `--`
+to preview literal raw operands (`--dry-run -- demo` prints `raw: demo` even
+when a config named `demo` exists). `--` with no operands is rejected as
+missing arguments.
 
 ## Install from a release
 

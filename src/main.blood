@@ -18,12 +18,15 @@ fn print_usage(argv0: str, to_stdout: bool) needs { std.sys.Stdio } {
     lines.push("  $argv0 <command1> [command2 ...]")
     lines.push("  $argv0 <config-name>")
     lines.push("  $argv0 --list")
+    lines.push("  $argv0 --dry-run <command1> [command2 ...]")
+    lines.push("  $argv0 --dry-run <config-name>")
     lines.push("  $argv0 --help")
     lines.push("  $argv0 -- <literal raw command> [command2 ...]")
     lines.push("")
     lines.push("Options (recognized before the first command):")
     lines.push("  --help       Print this help and exit 0")
     lines.push("  --list       Print sorted config names from ./ronq.toml")
+    lines.push("  --dry-run    Preview resolved raw/fg/bg commands without running them")
     lines.push("  --           Treat all remaining arguments as literal raw commands")
     lines.push("")
     lines.push("Config file (optional): ./ronq.toml")
@@ -74,6 +77,10 @@ pub fn main() -> u8 needs {
         return 0
     }
     if parsed.list {
+        if parsed.dry_run {
+            std.sys.Stdio.eprintln("Error: --list cannot be combined with --dry-run")
+            return 1
+        }
         if !parsed.operands.is_empty() {
             std.sys.Stdio.eprintln("Error: --list does not take command arguments")
             return 1
@@ -103,21 +110,36 @@ pub fn main() -> u8 needs {
             1
         },
         .Raw { commands } => {
-            let runner = ronq.raw.runner.CommandRunner.new()
-            for command in move commands {
-                runner.add(command)
+            if parsed.dry_run {
+                for command in commands {
+                    write_stdout_line("raw: $command")
+                }
+                0
+            } else {
+                let runner = ronq.raw.runner.CommandRunner.new()
+                for command in move commands {
+                    runner.add(command)
+                }
+                runner.run_all()
+                0
             }
-            runner.run_all()
-            0
         },
         .Config { name, config } => {
-            provide { ronq.proc.signals.CProc } {
-                match ronq.proc.orchestrator.run_config(name, config) {
-                    .Ok(code) => code,
-                    .Err(message) => {
-                        std.sys.Stdio.eprintln("Error: $message")
-                        1
-                    },
+            if parsed.dry_run {
+                write_stdout_line("fg: ${config.fg}")
+                for i in 0..config.bg.len() {
+                    write_stdout_line("bg: ${config.bg[i]}")
+                }
+                0
+            } else {
+                provide { ronq.proc.signals.CProc } {
+                    match ronq.proc.orchestrator.run_config(name, config) {
+                        .Ok(code) => code,
+                        .Err(message) => {
+                            std.sys.Stdio.eprintln("Error: $message")
+                            1
+                        },
+                    }
                 }
             }
         },

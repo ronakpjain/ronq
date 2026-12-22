@@ -4,6 +4,7 @@ namespace ronq.config.cli
 pub struct CliOptions {
     pub help: bool,
     pub list: bool,
+    pub dry_run: bool,
     pub literal: bool,
     pub operands: Vec<str>,
 }
@@ -13,6 +14,7 @@ pub fn parse_cli(args: [str]) -> CliOptions {
     let options = CliOptions {
         help: false,
         list: false,
+        dry_run: false,
         literal: false,
         operands: Vec.new(),
     }
@@ -34,6 +36,11 @@ pub fn parse_cli(args: [str]) -> CliOptions {
             }
             if arg == "--list" {
                 options.list = true
+                i += 1u64
+                continue
+            }
+            if arg == "--dry-run" {
+                options.dry_run = true
                 i += 1u64
                 continue
             }

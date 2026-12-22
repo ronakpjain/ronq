@@ -1,0 +1,25 @@
+namespace ronq.proc.signals_tests
+
+test "forwarded_signal forwards TERM and otherwise INT" {
+    assert ronq.proc.signals.forwarded_signal(.Some(.Term)) == std.os.SIGTERM
+    assert ronq.proc.signals.forwarded_signal(.Some(.Int)) == std.os.SIGINT
+    assert ronq.proc.signals.forwarded_signal(.Some(.Hup)) == std.os.SIGINT
+    assert ronq.proc.signals.forwarded_signal(.Some(.Quit)) == std.os.SIGINT
+    assert ronq.proc.signals.forwarded_signal(.Some(.Usr1)) == std.os.SIGINT
+    assert ronq.proc.signals.forwarded_signal(.Some(.Usr2)) == std.os.SIGINT
+    assert ronq.proc.signals.forwarded_signal(.None) == std.os.SIGINT
+}
+
+test "send_signal_to_group treats zero and missing groups as success" {
+    provide { ronq.proc.signals.CProc } {
+        assert ronq.proc.signals.send_signal_to_group(0u32, std.os.SIGTERM)
+        assert ronq.proc.signals.send_signal_to_group(4_000_000u32, std.os.SIGTERM)
+        assert ronq.proc.signals.send_signal_to_group(4_000_000u32, std.sys.SIGKILL)
+    }
+}
+
+test "send_signal_to_group reports invalid signals" {
+    provide { ronq.proc.signals.CProc } {
+        assert !ronq.proc.signals.send_signal_to_group(4_000_000u32, -1)
+    }
+}

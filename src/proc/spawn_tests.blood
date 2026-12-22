@@ -1,0 +1,74 @@
+namespace ronq.proc.spawn_tests
+
+test "background labels match single and numbered styles" {
+    assert ronq.proc.spawn.background_label("dev", 0u64, 1u64) == "dev"
+    assert ronq.proc.spawn.background_label("solo", 5u64, 0u64) == "solo"
+    assert ronq.proc.spawn.background_label("multi", 0u64, 2u64) == "multi#1"
+    assert ronq.proc.spawn.background_label("multi", 1u64, 2u64) == "multi#2"
+    assert ronq.proc.spawn.background_label("multi", 9u64, 10u64) == "multi#10"
+}
+
+test "background label clones its input name" {
+    let name = "dev"
+    let label = ronq.proc.spawn.background_label(name, 0u64, 1u64)
+    name.push("-changed")
+    assert label == "dev"
+}
+
+test "spawn_background captures merged stdout and stderr" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let child = ronq.proc.spawn.spawn_background("echo out; echo err >&2")?
+        let buffer = std.bytes.Bytes.with_capacity(1024u64)
+        loop {
+            let got = try {
+                child.read_stdout_within(mut buffer, 1_000_000_000u64)?
+            } catch {
+                std.sys.IoError { kind: _, path: _ } => break,
+            }
+            if got == 0u64 {
+                break
+            }
+        }
+        let exit = child.close_exit()?
+        match exit {
+            .Code { code } => assert code == 0u8,
+            _ => assert false,
+        }
+        let text = buffer.to_str()?
+        assert text.contains("out\n")
+        assert text.contains("err\n")
+    }
+}
+
+test "spawn_background gives the child null stdin" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let child = ronq.proc.spawn.spawn_background("cat")?
+        let exit = child.wait()?
+        match exit {
+            .Code { code } => assert code == 0u8,
+            _ => assert false,
+        }
+    }
+}
+
+test "spawn_foreground reports its exit code" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let child = ronq.proc.spawn.spawn_foreground("exit 7")?
+        let exit = child.wait()?
+        match exit {
+            .Code { code } => assert code == 7u8,
+            _ => assert false,
+        }
+    }
+}
+
+test "spawn_foreground reports termination signals" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let child = ronq.proc.spawn.spawn_foreground(r"kill -TERM $$")?
+        let exit = child.wait()?
+        match exit {
+            .Signal { number } => assert number == 15u8,
+            _ => assert false,
+        }
+    }
+}

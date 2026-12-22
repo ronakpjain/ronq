@@ -1,0 +1,41 @@
+namespace ronq.proc.orchestrator_tests
+
+test "background start errors include the command number" {
+    assert ronq.proc.orchestrator.background_start_error(0u64, .NotFound) == "Failed to start bg command 1: Failed to execute command"
+    assert ronq.proc.orchestrator.background_start_error(2u64, .BrokenPipe) == "Failed to start bg command 3: Failed to read command output"
+    assert ronq.proc.orchestrator.background_start_error(9u64, .Other { code: 5 }) == "Failed to start bg command 10: Failed to fork process"
+}
+
+test "foreground start errors describe the failure" {
+    assert ronq.proc.orchestrator.foreground_start_error(.Denied) == "Failed to start fg command: Failed to execute command"
+    assert ronq.proc.orchestrator.foreground_start_error(.TimedOut) == "Failed to start fg command: Failed to read command output"
+    assert ronq.proc.orchestrator.foreground_start_error(.Exists) == "Failed to start fg command: Failed to open /dev/null"
+}
+
+test "exit codes map normal and signaled exits" {
+    assert ronq.proc.orchestrator.exit_code(.Code { code: 0u8 }).ok() is .Some(0u8)
+    assert ronq.proc.orchestrator.exit_code(.Code { code: 7u8 }).ok() is .Some(7u8)
+    assert ronq.proc.orchestrator.exit_code(.Signal { number: 15u8 }).ok() is .Some(143u8)
+    assert ronq.proc.orchestrator.exit_code(.Signal { number: 2u8 }).ok() is .Some(130u8)
+    assert ronq.proc.orchestrator.exit_code(.Unknown).err() == .Some("foreground process ended unexpectedly")
+}
+
+test "property: exit_code preserves every exit code" {
+    verify.property(seed: 23u64, trials: 128u64) { mut t =>
+        let code = t.pick(256u64).to_u8()
+        match ronq.proc.orchestrator.exit_code(.Code { code }) {
+            .Ok(got) => got == code,
+            .Err(_) => false,
+        }
+    }
+}
+
+test "property: signaled exits become 128 plus signal" {
+    verify.property(seed: 29u64, trials: 128u64) { mut t =>
+        let number = t.uint_span(1u64, 64u64).to_u8()
+        match ronq.proc.orchestrator.exit_code(.Signal { number }) {
+            .Ok(got) => got == 128u8 + number,
+            .Err(_) => false,
+        }
+    }
+}

@@ -1,0 +1,38 @@
+namespace ronq.proc.spawn
+
+/// Label for background command `index` out of `total`.
+pub fn background_label(config_name: str, index: u64, total: u64) -> str {
+    if total <= 1u64 {
+        return config_name.clone()
+    }
+    let label = config_name.clone()
+    label.push("#")
+    std.text.push_u64(mut label, index + 1u64)
+    label
+}
+
+/// Spawn the foreground shell command in its own process group with inherited stdio.
+pub fn spawn_foreground(command: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let shell = std.sys.command("/bin/sh")
+    std.sys.arg(mut shell, "-c")
+    std.sys.arg(mut shell, command)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Inherit
+    options.stdout = .Inherit
+    options.stderr = .Inherit
+    options.own_group = true
+    std.sys.spawn_io(shell, options)?
+}
+
+/// Spawn a background shell command with null stdin and merged captured output.
+pub fn spawn_background(command: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let shell = std.sys.command("/bin/sh")
+    std.sys.arg(mut shell, "-c")
+    std.sys.arg(mut shell, command)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Capture
+    options.stderr = .MergeStdout
+    options.own_group = true
+    std.sys.spawn_io(shell, options)?
+}

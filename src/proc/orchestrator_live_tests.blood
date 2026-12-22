@@ -1,0 +1,54 @@
+namespace ronq.proc.orchestrator_live_tests
+
+test "run_config propagates the foreground exit status" {
+    provide {
+        std.sys.SystemProcess,
+        std.sys.Signals.Live,
+        std.sys.Clock.Live,
+        std.sys.Stdio.Capture,
+        ronq.proc.signals.CProc,
+    } {
+        let cfg = ronq.config.types.NamedConfig { bg: [], fg: "exit 7" }
+        let result = ronq.proc.orchestrator.run_config("demo", cfg)
+        assert result.ok() is .Some(7u8)
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "run_config maps a signaled foreground to 128 plus signal" {
+    provide {
+        std.sys.SystemProcess,
+        std.sys.Signals.Live,
+        std.sys.Clock.Live,
+        std.sys.Stdio.Capture,
+        ronq.proc.signals.CProc,
+    } {
+        let cfg = ronq.config.types.NamedConfig { bg: [], fg: r"kill -TERM $$" }
+        let result = ronq.proc.orchestrator.run_config("sig", cfg)
+        assert result.ok() is .Some(143u8)
+    }
+}
+
+test "run_config terminates background groups when foreground exits" {
+    provide {
+        std.sys.SystemProcess,
+        std.sys.Signals.Live,
+        std.sys.Clock.Live,
+        std.sys.Stdio.Capture,
+        ronq.proc.signals.CProc,
+    } {
+        let cfg = ronq.config.types.NamedConfig {
+            bg: ["echo bg-out; sleep 30"],
+            fg: "sleep 0.2",
+        }
+        let timer = std.time.Timer.start()
+        let result = ronq.proc.orchestrator.run_config("cleanup", cfg)
+        assert result.ok() is .Some(0u8)
+        assert timer.elapsed_ms() < 5000u64
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        let reset = ronq.core.color.reset()
+        let green = ronq.core.color.get(0u64)
+        assert output.contains("${green}[bg:cleanup]${reset} bg-out\n")
+    }
+}

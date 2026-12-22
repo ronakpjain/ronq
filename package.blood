@@ -2,5 +2,6 @@ Package {
     name: "ronq"
     version: "0.1.0"
     entry: "ronq.main"
+    ffi: Ffi { symbols: ["kill"] }
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

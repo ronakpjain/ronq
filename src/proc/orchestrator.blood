@@ -1,0 +1,260 @@
+namespace ronq.proc.orchestrator
+
+const POLL_TIMEOUT_NS: u64 = 20_000_000u64
+const TERM_GRACE_NS: u64 = 1_000_000_000u64
+const ESCALATE_TERM_NS: u64 = 2_000_000_000u64
+const ESCALATE_KILL_NS: u64 = 4_000_000_000u64
+
+/// Background output stream state.
+struct BgStream {
+    label: str,
+    stream: ronq.core.output.LineStream,
+    eof: bool = false,
+}
+
+/// Human-readable error for a failed background spawn.
+pub fn background_start_error(index: u64, kind: std.sys.IoKind) -> str {
+    let message = "Failed to start bg command "
+    std.text.push_u64(mut message, index + 1u64)
+    message.push(": ")
+    message.push(ronq.core.errors.message_for_io(kind))
+    message
+}
+
+/// Human-readable error for a failed foreground spawn.
+pub fn foreground_start_error(kind: std.sys.IoKind) -> str {
+    let message = "Failed to start fg command: "
+    message.push(ronq.core.errors.message_for_io(kind))
+    message
+}
+
+/// Map a finished foreground exit status to ronq's exit code.
+pub fn exit_code(exit: std.sys.Exit) -> Result<u8, str> {
+    match exit {
+        .Code { code } => .Ok(code),
+        .Signal { number } => .Ok(128u8 + number),
+        .Unknown => .Err("foreground process ended unexpectedly"),
+    }
+}
+
+fn close_watcher_quiet(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } {
+    try {
+        std.sys.Signals.close(move watcher)?
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => (),
+    }
+}
+
+fn terminate_backgrounds(
+    move children: std.Vec<std.sys.IoChild>,
+    force_kill: bool,
+) needs { std.sys.Process, ronq.proc.signals.CProc } {
+    let count = children.len_linear()
+    if force_kill {
+        for i in 0..count {
+            let _ = ronq.proc.signals.send_signal_to_group(children[i].pid(), std.sys.SIGKILL)
+        }
+    } else {
+        for i in 0..count {
+            let _ = ronq.proc.signals.send_signal_to_group(children[i].pid(), std.os.SIGTERM)
+        }
+        for i in 0..count {
+            let waited: std.Option<std.sys.Exit> = try {
+                children[i].wait_within(TERM_GRACE_NS)?
+            } catch {
+                std.sys.IoError { kind: _, path: _ } => .None,
+            }
+            if waited is .None {
+                let _ = ronq.proc.signals.send_signal_to_group(children[i].pid(), std.sys.SIGKILL)
+            }
+        }
+    }
+
+    children.drain_with { move child =>
+        child.abort()
+    }
+}
+
+/// Run a named config: background commands alongside a foreground command.
+pub fn run_config(
+    config_name: str,
+    cfg: ronq.config.types.NamedConfig,
+) -> Result<u8, str> needs {
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+    std.sys.Stdio,
+    ronq.proc.signals.CProc,
+} {
+    let watcher = try {
+        std.sys.Signals.open([.Int, .Term])?
+    } catch {
+        std.sys.IoError { kind, path: _ } => {
+            let message = "Failed to install signal handlers: "
+            message.push(std.sys.IoKind.message(kind))
+            return .Err(message)
+        },
+    }
+
+    let children = std.Vec.new_linear<std.sys.IoChild>()
+    let streams = Vec.new<BgStream>()
+    let total_bg = cfg.bg.len()
+
+    for i in 0..total_bg {
+        let child = try {
+            ronq.proc.spawn.spawn_background(cfg.bg[i])?
+        } catch {
+            std.sys.IoError { kind, path: _ } => {
+                terminate_backgrounds(move children, false)
+                close_watcher_quiet(move watcher)
+                return .Err(ronq.proc.orchestrator.background_start_error(i, kind))
+            },
+        }
+        children.push_linear(move child)
+        let label = "bg:"
+        label.push(ronq.proc.spawn.background_label(config_name, i, total_bg))
+        streams.push(BgStream {
+            label,
+            stream: ronq.core.output.LineStream.new(),
+            eof: false,
+        })
+    }
+
+    let foreground = try {
+        ronq.proc.spawn.spawn_foreground(cfg.fg)?
+    } catch {
+        std.sys.IoError { kind, path: _ } => {
+            terminate_backgrounds(move children, false)
+            close_watcher_quiet(move watcher)
+            return .Err(ronq.proc.orchestrator.foreground_start_error(kind))
+        },
+    }
+
+    let bg_count = children.len_linear()
+    let bg_color = ronq.core.color.get(0u64)
+    let scratch = std.bytes.Bytes.with_capacity(4096u64)
+    let timer = std.time.Timer.start()
+    let shutdown_started = false
+    let shutdown_start_ns: u64 = 0u64
+    let escalated_to_term = false
+    let escalated_to_kill = false
+    let signal_count: u64 = 0u64
+    let handled_signal_count: u64 = 0u64
+    let fg_exit: Option<std.sys.Exit> = .None
+
+    loop {
+        let polled: std.Option<std.sys.Exit> = try {
+            foreground.wait_within(POLL_TIMEOUT_NS)?
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => {
+                foreground.abort()
+                terminate_backgrounds(move children, true)
+                close_watcher_quiet(move watcher)
+                return .Err("waitpid failed for foreground process")
+            },
+        }
+        if polled is .Some(exit) {
+            fg_exit = .Some(exit)
+        }
+
+        for i in 0..bg_count {
+            if streams[i].eof {
+                continue
+            }
+            scratch.clear()
+            let got_result: std.Option<u64> = try {
+                .Some(children[i].read_stdout_within(mut scratch, 0u64)?)
+            } catch {
+                std.sys.IoError { kind: .TimedOut, path: _ } => .None,
+                std.sys.IoError { kind: _, path: _ } => .Some(0u64),
+            }
+            if got_result is .Some(got) {
+                let label = streams[i].label.clone()
+                if got == 0u64 {
+                    streams[i].eof = true
+                    streams[i].stream.finish(bg_color, label)
+                } else {
+                    let data: [u8] = scratch.view_of()
+                    streams[i].stream.feed(bg_color, label, data)
+                }
+            }
+        }
+
+        if fg_exit is .Some(_) {
+            break
+        }
+
+        let received: Option<std.sys.Signal> = .None
+        loop {
+            let next: std.Option<std.sys.Signal> = try {
+                std.sys.Signals.try_recv(watcher)?
+            } catch {
+                std.sys.IoError { kind: _, path: _ } => .None,
+            }
+            if next is .Some(sig) {
+                signal_count += 1
+                received = .Some(sig)
+            } else {
+                break
+            }
+        }
+
+        if signal_count > handled_signal_count {
+            handled_signal_count = signal_count
+            let received_signal = ronq.proc.signals.forwarded_signal(received)
+
+            if !shutdown_started {
+                shutdown_started = true
+                shutdown_start_ns = timer.elapsed_ns()
+                let _ = ronq.proc.signals.send_signal_to_group(foreground.pid(), received_signal)
+                for j in 0..bg_count {
+                    let _ = ronq.proc.signals.send_signal_to_group(children[j].pid(), std.os.SIGTERM)
+                }
+            } else if !escalated_to_term && handled_signal_count >= 2u64 {
+                escalated_to_term = true
+                let _ = ronq.proc.signals.send_signal_to_group(foreground.pid(), std.os.SIGTERM)
+                for j in 0..bg_count {
+                    let _ = ronq.proc.signals.send_signal_to_group(children[j].pid(), std.sys.SIGKILL)
+                }
+            } else if !escalated_to_kill && handled_signal_count >= 3u64 {
+                escalated_to_kill = true
+                let _ = ronq.proc.signals.send_signal_to_group(foreground.pid(), std.sys.SIGKILL)
+                for j in 0..bg_count {
+                    let _ = ronq.proc.signals.send_signal_to_group(children[j].pid(), std.sys.SIGKILL)
+                }
+            }
+        }
+
+        if shutdown_started {
+            let elapsed = timer.elapsed_ns() - shutdown_start_ns
+            if !escalated_to_term && elapsed >= ESCALATE_TERM_NS {
+                escalated_to_term = true
+                let _ = ronq.proc.signals.send_signal_to_group(foreground.pid(), std.os.SIGTERM)
+                for j in 0..bg_count {
+                    let _ = ronq.proc.signals.send_signal_to_group(children[j].pid(), std.sys.SIGKILL)
+                }
+            }
+            if !escalated_to_kill && elapsed >= ESCALATE_KILL_NS {
+                escalated_to_kill = true
+                let _ = ronq.proc.signals.send_signal_to_group(foreground.pid(), std.sys.SIGKILL)
+                for j in 0..bg_count {
+                    let _ = ronq.proc.signals.send_signal_to_group(children[j].pid(), std.sys.SIGKILL)
+                }
+            }
+        }
+    }
+
+    let _ = try {
+        foreground.close_exit()?
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => std.sys.Exit.Unknown,
+    }
+    terminate_backgrounds(move children, false)
+    close_watcher_quiet(move watcher)
+
+    let final_exit = match fg_exit {
+        .Some(exit) => exit,
+        .None => std.sys.Exit.Unknown,
+    }
+    ronq.proc.orchestrator.exit_code(final_exit)
+}

@@ -1,0 +1,29 @@
+namespace ronq.proc.signals
+
+/// Raw libc calls used for signaling whole process groups.
+pub shareable extern service CProc {
+    fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
+}
+
+/// Normalize a watched signal to the signal forwarded to children.
+pub fn forwarded_signal(signal: Option<std.sys.Signal>) -> i32 {
+    match signal {
+        .Some(.Term) => std.os.SIGTERM,
+        _ => std.os.SIGINT,
+    }
+}
+
+/// Signal the process group `pgid`. A missing group counts as success.
+pub fn send_signal_to_group(pgid: u32, signo: i32) -> bool needs { ronq.proc.signals.CProc } {
+    if pgid == 0u32 {
+        return true
+    }
+
+    let target: i32 = 0i32 - pgid.to_i32()
+    try {
+        let _ = ronq.proc.signals.CProc.kill(target, signo)?
+        true
+    } catch {
+        std.os.Errno { code } => code == std.os.ESRCH,
+    }
+}

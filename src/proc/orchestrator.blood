@@ -104,7 +104,11 @@ pub fn run_config(
 
     for i in 0..total_bg {
         let child = try {
-            ronq.proc.spawn.spawn_background(cfg.bg[i])?
+            if cfg.cwd is .None {
+                ronq.proc.spawn.spawn_background(cfg.bg[i])?
+            } else {
+                ronq.proc.spawn.spawn_background_in(cfg.bg[i], cfg.cwd)?
+            }
         } catch {
             std.sys.IoError { kind, path: _ } => {
                 terminate_backgrounds(move children, false)
@@ -127,7 +131,11 @@ pub fn run_config(
     }
 
     let foreground = try {
-        ronq.proc.spawn.spawn_foreground(cfg.fg)?
+        if cfg.cwd is .None {
+            ronq.proc.spawn.spawn_foreground(cfg.fg)?
+        } else {
+            ronq.proc.spawn.spawn_foreground_in(cfg.fg, cfg.cwd)?
+        }
     } catch {
         std.sys.IoError { kind, path: _ } => {
             terminate_backgrounds(move children, false)

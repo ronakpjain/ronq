@@ -72,3 +72,63 @@ test "spawn_foreground reports termination signals" {
         }
     }
 }
+
+test "spawn_background_in uses the requested working directory" {
+    provide { std.sys.FsSys, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let dir = std.sys.cwd()?
+        let expected = dir.clone()
+        let child = ronq.proc.spawn.spawn_background_in("pwd", .Some(dir))?
+        let buffer = std.bytes.Bytes.with_capacity(1024u64)
+        loop {
+            let got = try {
+                child.read_stdout_within(mut buffer, 1_000_000_000u64)?
+            } catch {
+                std.sys.IoError { kind: _, path: _ } => break,
+            }
+            if got == 0u64 {
+                break
+            }
+        }
+        let exit = child.close_exit()?
+        match exit {
+            .Code { code } => assert code == 0u8,
+            _ => assert false,
+        }
+        let text = buffer.to_str()?
+        assert text.trim() == expected
+    }
+}
+
+test "spawn_foreground_in runs in the requested working directory" {
+    provide { std.sys.FsSys, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let dir = std.sys.cwd()?
+        let child = ronq.proc.spawn.spawn_foreground_in("test -d . && exit 7", .Some(dir))?
+        let exit = child.wait()?
+        match exit {
+            .Code { code } => assert code == 7u8,
+            _ => assert false,
+        }
+    }
+}
+
+test "spawn_background_in and spawn_foreground_in reject missing directories" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let missing = "/nonexistent/ronq-cwd-tests-missing-dir"
+        let bg_failed = try {
+            let child = ronq.proc.spawn.spawn_background_in("true", .Some(missing.clone()))?
+            child.abort()
+            false
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => true,
+        }
+        assert bg_failed
+        let fg_failed = try {
+            let child = ronq.proc.spawn.spawn_foreground_in("true", .Some(missing))?
+            child.abort()
+            false
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => true,
+        }
+        assert fg_failed
+    }
+}

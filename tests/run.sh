@@ -814,6 +814,101 @@ else
     fail "--init dangling symlink was followed or replaced"
 fi
 
+# 11. Per-config cwd applies natively to fg and bg, including paths with spaces
+# and shell metacharacters. A shell-interpolated cd would execute $(touch ...).
+CASE="$TMP_ROOT/config-cwd"
+mkdir -p "$CASE"
+WORK="$CASE/work dir with spaces \$(touch injected)"
+mkdir -p "$WORK"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.cwd]
+cwd = "work dir with spaces $(touch injected)"
+bg = "pwd -P > bg-pwd.txt; touch bg-ready"
+fg = "i=0; while [ ! -e bg-ready ] && [ $i -lt 100 ]; do sleep 0.02; i=$((i+1)); done; pwd -P > fg-pwd.txt; exit 7"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" cwd
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "cwd config preserves fg exit code" 7 "$?"
+EXPECTED_CWD=$(cd "$WORK" && pwd -P)
+assert_eq "fg runs in config cwd" "$EXPECTED_CWD" "$(cat "$WORK/fg-pwd.txt" 2>/dev/null)"
+assert_eq "bg runs in config cwd" "$EXPECTED_CWD" "$(cat "$WORK/bg-pwd.txt" 2>/dev/null)"
+if [ -e "$CASE/injected" ] || [ -e "$WORK/injected" ]; then
+    fail "cwd path was interpolated into the shell"
+else
+    pass "cwd path is not interpolated into the shell"
+fi
+
+# 12. Invalid cwd fails both background and foreground startup without running
+# the config's commands.
+CASE="$TMP_ROOT/cwd-invalid"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.bad-bg]
+cwd = "missing dir"
+bg = "touch bg-ran"
+fg = "touch fg-ran"
+
+[configs.bad-fg]
+cwd = "missing dir"
+fg = "touch fg-ran"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" bad-bg
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "invalid bg cwd exits 1" 1 "$?"
+assert_contains "invalid bg cwd reports start error" "$TMP_ROOT/err" "Failed to start bg command 1"
+if [ -e "$CASE/bg-ran" ] || [ -e "$CASE/fg-ran" ]; then
+    fail "invalid bg cwd still ran a command"
+else
+    pass "invalid bg cwd ran no command"
+fi
+(
+    cd "$CASE" || exit 1
+    "$BIN" bad-fg
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "invalid fg cwd exits 1" 1 "$?"
+assert_contains "invalid fg cwd reports start error" "$TMP_ROOT/err" "Failed to start fg command"
+if [ -e "$CASE/fg-ran" ]; then
+    fail "invalid fg cwd still ran the foreground command"
+else
+    pass "invalid fg cwd ran no command"
+fi
+
+# 13. Signal forwarding still works when the config uses cwd: TERM reaches the
+# foreground trap and ronq exits 128+15.
+CASE="$TMP_ROOT/cwd-signal"
+mkdir -p "$CASE/signal dir"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.signal-cwd]
+cwd = "signal dir"
+bg = "sleep 5"
+fg = "trap 'touch fg-sigterm; trap - TERM; kill -TERM $$' TERM; echo ready > fg-ready; n=0; while [ $n -lt 200 ]; do sleep 0.02; n=$((n+1)); done; exit 99"
+EOF
+(
+    cd "$CASE" || exit 1
+    exec "$BIN" signal-cwd
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" &
+PID=$!
+if ! wait_for_file "$CASE/signal dir/fg-ready" 150; then
+    kill -KILL "$PID" 2>/dev/null || true
+    wait "$PID" 2>/dev/null || true
+    fail "cwd signal foreground did not become ready"
+else
+    pass "cwd signal foreground ready"
+    kill -TERM "$PID" 2>/dev/null || true
+    wait "$PID"
+    RC=$?
+    assert_eq "cwd SIGTERM exits as 128+15" 143 "$RC"
+    if [ -e "$CASE/signal dir/fg-sigterm" ]; then
+        pass "cwd SIGTERM reached foreground trap"
+    else
+        fail "cwd foreground trap marker missing"
+    fi
+fi
+
 if [ "$FAILURES" -ne 0 ]; then
     printf '\n%d test(s) failed\n' "$FAILURES" >&2
     exit 1

@@ -164,6 +164,7 @@ struct PartialConfig {
     bg_names: Vec<str>,
     bg_names_set: bool,
     fg: Option<str>,
+    cwd: Option<str>,
 }
 
 struct PartialEntry {
@@ -240,6 +241,7 @@ pub fn parse_configs_text(text: str) -> Result<ronq.config.types.ConfigMap, str>
                     entries.push(PartialEntry {
                         name,
                         config: PartialConfig {
+                            cwd: .None,
                             bg: Vec.new(),
                             bg_names: Vec.new(),
                             bg_names_set: false,
@@ -293,8 +295,14 @@ pub fn parse_configs_text(text: str) -> Result<ronq.config.types.ConfigMap, str>
                 .Err(message) => return .Err(message),
             }
             entries[index].config.fg = .Some(value)
+        } else if key == "cwd" {
+            let value = match parse_toml_string(value_text, line_number) {
+                .Ok(value) => value,
+                .Err(message) => return .Err(message),
+            }
+            entries[index].config.cwd = .Some(value)
         } else {
-            return .Err("ronq.toml:${line_number}: unsupported key '$key' (allowed: bg, bg_names, fg)")
+            return .Err("ronq.toml:${line_number}: unsupported key '$key' (allowed: bg, bg_names, cwd, fg)")
         }
     }
 
@@ -337,9 +345,14 @@ pub fn parse_configs_text(text: str) -> Result<ronq.config.types.ConfigMap, str>
                 }
             }
         }
+        if entry.config.cwd is .Some(path) {
+            if trim(path).is_empty() {
+                return .Err("ronq.toml: config '${entry.name}' has empty 'cwd'")
+            }
+        }
         configs.entries.push(ronq.config.types.ConfigEntry {
             name: entry.name,
-            config: ronq.config.types.NamedConfig { bg: entry.config.bg, bg_names: entry.config.bg_names, fg },
+            config: ronq.config.types.NamedConfig { bg: entry.config.bg, bg_names: entry.config.bg_names, fg, cwd: entry.config.cwd },
         })
     }
 

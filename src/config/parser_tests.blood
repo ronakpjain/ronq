@@ -161,7 +161,42 @@ test "parse_configs_text rejects keys outside configs and missing equals" {
     assert parse_err("fg = \"true\"\n") == "ronq.toml:1: key/value outside [configs.<name>] section"
     assert parse_err("\n# comment\nfg = \"true\"\n") == "ronq.toml:3: key/value outside [configs.<name>] section"
     assert parse_err("[configs.x]\nfg \"true\"\n") == "ronq.toml:2: expected key = value"
-    assert parse_err("[configs.x]\nfg = \"true\"\nbad = 1\n") == "ronq.toml:3: unsupported key 'bad' (allowed: bg, bg_names, fg)"
+    assert parse_err("[configs.x]\nfg = \"true\"\nbad = 1\n") == "ronq.toml:3: unsupported key 'bad' (allowed: bg, bg_names, cwd, fg)"
+}
+
+test "parse_configs_text parses optional cwd per config" {
+    let configs = parse_ok("""
+        [configs.spaced]
+        cwd = "/tmp/work dir with spaces"
+        fg = "pwd"
+
+        [configs.relative]
+        cwd = "web app"
+        fg = "pwd"
+
+        [configs.default]
+        fg = "pwd"
+
+        [configs.override]
+        cwd = "first"
+        cwd = "second"
+        fg = "pwd"
+    """)
+    let spaced = configs.lookup("spaced") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+    assert spaced.cwd is .Some("/tmp/work dir with spaces")
+    let relative = configs.lookup("relative") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+    assert relative.cwd is .Some("web app")
+    let defaulted = configs.lookup("default") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+    assert defaulted.cwd is .None
+    let override = configs.lookup("override") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+    assert override.cwd is .Some("second")
+}
+
+test "parse_configs_text rejects malformed and empty cwd" {
+    assert parse_err("[configs.x]\nfg = \"true\"\ncwd = \"\"\n") == "ronq.toml: config 'x' has empty 'cwd'"
+    assert parse_err("[configs.x]\nfg = \"true\"\ncwd = \"   \"\n") == "ronq.toml: config 'x' has empty 'cwd'"
+    assert parse_err("[configs.x]\nfg = \"true\"\ncwd = oops\n") == "ronq.toml:3: expected quoted string value"
+    assert parse_err("[configs.x]\nfg = \"true\"\ncwd = \"bad\\q\"\n") == "ronq.toml:3: unsupported escape sequence \\q"
 }
 
 test "parse_configs_text validates required fg and non-empty bg" {
@@ -230,7 +265,7 @@ test "parse_configs_text rejects empty, unsafe, and duplicate bg_names" {
 }
 
 test "parse_configs_text reports line number through comments and blanks" {
-    assert parse_err("# line 1\n\n[configs.x]\nfg = \"true\"\nbad = oops\n") == "ronq.toml:5: unsupported key 'bad' (allowed: bg, bg_names, fg)"
+    assert parse_err("# line 1\n\n[configs.x]\nfg = \"true\"\nbad = oops\n") == "ronq.toml:5: unsupported key 'bad' (allowed: bg, bg_names, cwd, fg)"
     assert parse_err("[configs.x]\nbg = [\"a\", ]\nfg = \"true\"\n") == "ronq.toml:2: empty array element"
     assert parse_err("[configs.x]\nfg = \"bad\\z\"\n") == "ronq.toml:2: unsupported escape sequence \\z"
 }

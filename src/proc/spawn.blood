@@ -13,9 +13,17 @@ pub fn background_label(config_name: str, index: u64, total: u64) -> str {
 
 /// Spawn the foreground shell command in its own process group with inherited stdio.
 pub fn spawn_foreground(command: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    spawn_foreground_in(command, .None)?
+}
+
+/// Spawn the foreground shell command in `cwd`, when given, using native directory support.
+pub fn spawn_foreground_in(command: str, cwd: Option<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let shell = std.sys.command("/bin/sh")
     std.sys.arg(mut shell, "-c")
     std.sys.arg(mut shell, command)
+    if cwd is .Some(path) {
+        std.sys.in_dir(mut shell, path)
+    }
     let options = std.sys.SpawnOptions.piped()
     options.stdin = .Inherit
     options.stdout = .Inherit
@@ -26,9 +34,17 @@ pub fn spawn_foreground(command: str) -> std.sys.IoChild needs { std.sys.Process
 
 /// Spawn a background shell command with null stdin and merged captured output.
 pub fn spawn_background(command: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    spawn_background_in(command, .None)?
+}
+
+/// Spawn a background shell command in `cwd`, when given, using native directory support.
+pub fn spawn_background_in(command: str, cwd: Option<str>) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let shell = std.sys.command("/bin/sh")
     std.sys.arg(mut shell, "-c")
     std.sys.arg(mut shell, command)
+    if cwd is .Some(path) {
+        std.sys.in_dir(mut shell, path)
+    }
     let options = std.sys.SpawnOptions.piped()
     options.stdin = .Null
     options.stdout = .Capture

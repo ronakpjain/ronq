@@ -185,3 +185,22 @@ make test
 `make test` builds the debug binary, runs the Blood test suite, and runs the
 integration tests. Release archives are built and tested with
 `make test BLOOD_FLAGS="--release"`.
+
+## Per-config working directory
+
+Add optional `cwd` to a config to run both its foreground and background
+commands in that directory. Paths are relative to the directory where `ronq`
+is started, or may be absolute. The path is passed to the child process
+natively rather than interpolated into the shell, so spaces and shell
+metacharacters are preserved literally.
+
+```toml
+[configs.dev]
+cwd = "web app"
+bg = ["python3 -m http.server"]
+fg = "npm run dev"
+```
+
+If the directory is invalid, `ronq` reports a startup error and exits with
+status 1 without running the config's commands. Foreground exit statuses and
+signal forwarding are unchanged.

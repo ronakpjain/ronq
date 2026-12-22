@@ -15,6 +15,10 @@ pub fn forwarded_signal(signal: Option<std.sys.Signal>) -> i32 {
 
 /// Signal the process group `pgid`. A missing group counts as success.
 pub fn send_signal_to_group(pgid: u32, signo: i32) -> bool needs { ronq.proc.signals.CProc } {
+    // Linux can report ESRCH before validating the signal for a missing group.
+    if signo < 0 {
+        return false
+    }
     if pgid == 0u32 {
         return true
     }

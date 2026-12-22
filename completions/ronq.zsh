@@ -6,7 +6,7 @@ _ronq() {
     local raw cur word option line
     local -i i expecting_value=0 ended_options=0 seen_positional=0
     local -a matches=()
-    local -a options=(--help --list --dry-run --strict --check --jobs --)
+    local -a options=(--help --list --dry-run --strict --check --init --split --jobs --)
 
     raw=${words[CURRENT]:-}
 

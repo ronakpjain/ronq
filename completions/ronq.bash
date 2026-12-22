@@ -29,7 +29,7 @@ _ronq_complete() {
     local ended_options=0
     local seen_positional=0
     local -a matches=()
-    local -a options=(--help --list --dry-run --strict --check --jobs --)
+    local -a options=(--help --list --dry-run --strict --check --init --split --jobs --)
 
     COMPREPLY=()
     raw=${COMP_WORDS[COMP_CWORD]:-}

@@ -2,7 +2,7 @@
 
 Bash and zsh completions for `ronq`. Both source directly and complete config
 names dynamically from `ronq --list` (one config name per line), along with
-`--help`, `--list`, `--dry-run`, `--strict`, `--check`, `--jobs`, and `--`.
+`--help`, `--list`, `--dry-run`, `--strict`, `--check`, `--init`, `--split`, `--jobs`, and `--`.
 Config names and flags are passed as data, never evaluated, so spaces and
 shell metacharacters in config names are handled safely.
 

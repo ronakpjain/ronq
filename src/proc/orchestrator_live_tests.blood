@@ -6,6 +6,7 @@ test "run_config propagates the foreground exit status" {
         std.sys.Signals.Live,
         std.sys.Clock.Live,
         std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         ronq.proc.signals.CProc,
     } {
         let cfg = ronq.config.types.NamedConfig { bg: [], fg: "exit 7" }
@@ -22,6 +23,7 @@ test "run_config maps a signaled foreground to 128 plus signal" {
         std.sys.Signals.Live,
         std.sys.Clock.Live,
         std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         ronq.proc.signals.CProc,
     } {
         let cfg = ronq.config.types.NamedConfig { bg: [], fg: r"kill -TERM $$" }
@@ -36,6 +38,7 @@ test "run_config terminates background groups when foreground exits" {
         std.sys.Signals.Live,
         std.sys.Clock.Live,
         std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         ronq.proc.signals.CProc,
     } {
         let cfg = ronq.config.types.NamedConfig {

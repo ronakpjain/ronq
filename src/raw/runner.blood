@@ -43,7 +43,7 @@ pub fn exit_failed(exit: std.sys.Exit) -> bool {
     }
 }
 
-fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
     if runner.empty() {
         return true
     }
@@ -144,12 +144,12 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
 }
 
 /// Spawn all commands and stream their prefixed output until every child exits.
-pub fn CommandRunner.run_all(runner: CommandRunner) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+pub fn CommandRunner.run_all(runner: CommandRunner) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
     let _ = execute(runner)
 }
 
 /// Strict raw mode: wait for all commands, returning 0 only if every one succeeds.
-pub fn CommandRunner.run_all_strict(runner: CommandRunner) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+pub fn CommandRunner.run_all_strict(runner: CommandRunner) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
     if execute(runner) {
         0u8
     } else {

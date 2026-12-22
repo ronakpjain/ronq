@@ -1,10 +1,40 @@
 namespace ronq.core.output_tests
 
 test "format_line builds the colored prefix exactly" {
-    let out = ronq.core.output.format_line("\x1b[32m", "echo hi", b"hello\n")
-    assert out.to_str()? == "\x1b[32m[echo hi]\x1b[0m hello\n"
-    let empty = ronq.core.output.format_line("\x1b[36m", "cmd", b"")
-    assert empty.to_str()? == "\x1b[36m[cmd]\x1b[0m "
+    provide { std.sys.Env.Test } {
+        let out = ronq.core.output.format_line("\x1b[32m", "echo hi", b"hello\n")
+        assert out.to_str()? == "\x1b[32m[echo hi]\x1b[0m hello\n"
+        let empty = ronq.core.output.format_line("\x1b[36m", "cmd", b"")
+        assert empty.to_str()? == "\x1b[36m[cmd]\x1b[0m "
+    }
+}
+
+test "format_line omits ANSI color and reset when NO_COLOR is non-empty" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        let out = ronq.core.output.format_line("\x1b[32m", "echo hi", b"\x1b[31mchild\x1b[0m\n")
+        assert out.to_str()? == "[echo hi] \x1b[31mchild\x1b[0m\n"
+        let raw: [u8; 4] = b"a\xffb\n"
+        let formatted = ronq.core.output.format_line("\x1b[32m", "bin", raw)
+        let bytes: [u8] = formatted.view_of()
+        let want: [u8; 10] = b"[bin] a\xffb\n"
+        assert bytes.len() == want.len()
+        for i in 0..want.len() {
+            assert bytes[i] == want[i]
+        }
+    }
+}
+
+test "NO_COLOR only disables color when non-empty" {
+    provide { std.sys.Env.Test } {
+        assert ronq.core.color.enabled()
+        std.sys.Env.Test.set("NO_COLOR", "")
+        assert ronq.core.color.enabled()
+        let empty = ronq.core.output.format_line("\x1b[32m", "cmd", b"x\n")
+        assert empty.to_str()? == "\x1b[32m[cmd]\x1b[0m x\n"
+        std.sys.Env.Test.set("NO_COLOR", "0")
+        assert !ronq.core.color.enabled()
+    }
 }
 
 test "find_newline locates the first newline" {
@@ -16,7 +46,7 @@ test "find_newline locates the first newline" {
 }
 
 test "emit_line and emit_error use stdout and stderr" {
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
         assert ronq.core.output.emit_line("\x1b[33m", "demo", b"out\n")
         assert std.sys.Stdio.Capture.stdout_text()? == "\x1b[33m[demo]\x1b[0m out\n"
         assert std.sys.Stdio.Capture.stderr_text()? == ""
@@ -26,8 +56,18 @@ test "emit_line and emit_error use stdout and stderr" {
     }
 }
 
+test "emit_line and emit_error omit ANSI color and reset when NO_COLOR is non-empty" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        assert ronq.core.output.emit_line("\x1b[33m", "demo", b"out\n")
+        assert std.sys.Stdio.Capture.stdout_text()? == "[demo] out\n"
+        assert ronq.core.output.emit_error("\x1b[33m", "demo", "boom")
+        assert std.sys.Stdio.Capture.stderr_text()? == "[demo] Error: boom\n"
+    }
+}
+
 test "LineStream buffers partial lines across chunks" {
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
         let stream = ronq.core.output.LineStream.new()
         stream.feed("\x1b[32m", "multi", b"hel")
         assert std.sys.Stdio.Capture.stdout_text()? == ""
@@ -41,7 +81,7 @@ test "LineStream buffers partial lines across chunks" {
 }
 
 test "LineStream handles several lines in one chunk including blank and CRLF" {
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
         let stream = ronq.core.output.LineStream.new()
         stream.feed("\x1b[35m", "batch", b"a\r\nb\n\nc")
         stream.finish("\x1b[35m", "batch")
@@ -51,7 +91,7 @@ test "LineStream handles several lines in one chunk including blank and CRLF" {
 }
 
 test "LineStream finish on empty stream writes nothing" {
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
         let stream = ronq.core.output.LineStream.new()
         stream.finish("\x1b[32m", "empty")
         assert std.sys.Stdio.Capture.stdout_text()? == ""
@@ -59,7 +99,7 @@ test "LineStream finish on empty stream writes nothing" {
 }
 
 test "LineStream preserves raw non-UTF-8 bytes" {
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
         let stream = ronq.core.output.LineStream.new()
         let raw: [u8; 4] = b"a\xffb\n"
         stream.feed("\x1b[32m", "bin", raw)

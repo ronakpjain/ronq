@@ -85,6 +85,7 @@ pub fn run_config(
     std.sys.Signals,
     std.sys.Clock,
     std.sys.Stdio,
+    std.sys.Env,
     ronq.proc.signals.CProc,
 } {
     let watcher = try {

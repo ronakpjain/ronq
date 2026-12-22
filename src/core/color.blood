@@ -31,3 +31,9 @@ pub fn count() -> u64 {
 pub fn reset() -> str {
     RESET
 }
+
+/// Whether ANSI colors are enabled for output.
+/// Standard NO_COLOR: any present non-empty value disables color.
+pub fn enabled() -> bool needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("NO_COLOR") is .None
+}

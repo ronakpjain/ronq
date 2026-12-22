@@ -1,7 +1,7 @@
 namespace ronq.raw.runner_live_tests
 
 test "runner executes commands and prefixes stdout and stderr" {
-    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Clock.Live, std.sys.Env.Test } {
         let runner = ronq.raw.runner.CommandRunner.new()
         runner.add("echo one; echo two")
         runner.add("echo three >&2")
@@ -23,7 +23,7 @@ test "runner executes commands and prefixes stdout and stderr" {
 }
 
 test "runner ignores nonzero command exit statuses" {
-    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Clock.Live, std.sys.Env.Test } {
         let runner = ronq.raw.runner.CommandRunner.new()
         runner.add("exit 7")
         runner.run_all()

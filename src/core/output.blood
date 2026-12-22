@@ -11,17 +11,23 @@ pub fn LineStream.new() -> LineStream {
 }
 
 /// Append the colored `[name]` prefix to `out`.
-pub fn append_prefix(mut out: std.bytes.Bytes, color: str, name: str) {
-    out.push_str(color)
+/// When NO_COLOR is set to a non-empty value, omit color and reset sequences.
+pub fn append_prefix(mut out: std.bytes.Bytes, color: str, name: str) needs { std.sys.Env } {
+    let colored = ronq.core.color.enabled()
+    if colored {
+        out.push_str(color)
+    }
     out.push_byte('[')
     out.push_str(name)
     out.push_byte(']')
-    out.push_str(ronq.core.color.reset())
+    if colored {
+        out.push_str(ronq.core.color.reset())
+    }
     out.push_byte(' ')
 }
 
 /// Build one prefixed output line.
-pub fn format_line(color: str, name: str, line: [u8]) -> std.bytes.Bytes {
+pub fn format_line(color: str, name: str, line: [u8]) -> std.bytes.Bytes needs { std.sys.Env } {
     let out = std.bytes.Bytes.with_capacity(64u64 + line.len())
     append_prefix(mut out, color, name)
     out.push_bytes(line)
@@ -29,7 +35,7 @@ pub fn format_line(color: str, name: str, line: [u8]) -> std.bytes.Bytes {
 }
 
 /// Write one prefixed line to standard output, returning whether it landed.
-pub fn emit_line(color: str, name: str, line: [u8]) -> bool needs { std.sys.Stdio } {
+pub fn emit_line(color: str, name: str, line: [u8]) -> bool needs { std.sys.Stdio, std.sys.Env } {
     let out = format_line(color, name, line)
     try {
         std.sys.Stdio.write_out(out.view_of())?
@@ -40,7 +46,7 @@ pub fn emit_line(color: str, name: str, line: [u8]) -> bool needs { std.sys.Stdi
 }
 
 /// Write one prefixed error line to standard error, returning whether it landed.
-pub fn emit_error(color: str, name: str, message: str) -> bool needs { std.sys.Stdio } {
+pub fn emit_error(color: str, name: str, message: str) -> bool needs { std.sys.Stdio, std.sys.Env } {
     let out = std.bytes.Bytes.with_capacity(80u64 + name.len() + message.len())
     append_prefix(mut out, color, name)
     out.push_str("Error: ")
@@ -66,7 +72,7 @@ pub fn find_newline(bytes: [u8]) -> Option<u64> {
 }
 
 /// Emit every complete line currently buffered.
-pub fn LineStream.drain_lines(mut stream: LineStream, color: str, name: str) needs { std.sys.Stdio } {
+pub fn LineStream.drain_lines(mut stream: LineStream, color: str, name: str) needs { std.sys.Stdio, std.sys.Env } {
     loop {
         let found = find_newline(stream.pending.view_of())
         if found is .Some(index) {
@@ -81,13 +87,13 @@ pub fn LineStream.drain_lines(mut stream: LineStream, color: str, name: str) nee
 }
 
 /// Append `chunk` and emit all complete lines.
-pub fn LineStream.feed(mut stream: LineStream, color: str, name: str, chunk: [u8]) needs { std.sys.Stdio } {
+pub fn LineStream.feed(mut stream: LineStream, color: str, name: str, chunk: [u8]) needs { std.sys.Stdio, std.sys.Env } {
     stream.pending.push_bytes(chunk)
     stream.drain_lines(color, name)
 }
 
 /// Flush a trailing partial line and clear the stream.
-pub fn LineStream.finish(mut stream: LineStream, color: str, name: str) needs { std.sys.Stdio } {
+pub fn LineStream.finish(mut stream: LineStream, color: str, name: str) needs { std.sys.Stdio, std.sys.Env } {
     stream.drain_lines(color, name)
     if !stream.pending.is_empty() {
         let _ = emit_line(color, name, stream.pending.view_of())

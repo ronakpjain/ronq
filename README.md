@@ -16,6 +16,11 @@ concurrently. By default raw mode waits for every command but exits 0 even if
 a command exits nonzero or fails to spawn (legacy behavior); pass `--strict`
 to exit 1 if any raw command fails.
 
+Set a non-empty `NO_COLOR` environment variable to disable ronq's ANSI color
+and reset sequences on all output prefixes and error lines. An unset or empty
+`NO_COLOR` keeps the default colored prefixes, and child command output bytes
+are passed through unchanged either way.
+
 Config mode uses `./ronq.toml` in the current directory:
 
 ```toml

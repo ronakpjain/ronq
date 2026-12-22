@@ -106,6 +106,100 @@ assert_eq "raw command exits 0" 0 "$?"
 strip_ansi "$TMP_ROOT/out" >"$TMP_ROOT/plain"
 assert_contains "raw command prefixes output" "$TMP_ROOT/plain" "[echo hello] hello"
 
+# 2b. NO_COLOR support: non-empty disables ronq ANSI prefixes; child bytes stay intact.
+CASE="$TMP_ROOT/no-color"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    env NO_COLOR=1 "$BIN" "echo hello" "echo err >&2"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "NO_COLOR raw command exits 0" 0 "$?"
+assert_line "NO_COLOR prefix has no ANSI or reset" "$TMP_ROOT/out" "[echo hello] hello"
+assert_line "NO_COLOR stderr prefix has no ANSI or reset" "$TMP_ROOT/out" "[echo err >&2] err"
+if LC_ALL=C grep -q "$(printf '\033')" "$TMP_ROOT/out"; then
+    fail "NO_COLOR output contains escape bytes"
+else
+    pass "NO_COLOR output contains no escape bytes"
+fi
+
+CASE="$TMP_ROOT/no-color-zero"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    env NO_COLOR=0 "$BIN" "echo zero"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "NO_COLOR=0 still disables color" 0 "$?"
+assert_line "NO_COLOR=0 prefix is plain" "$TMP_ROOT/out" "[echo zero] zero"
+if LC_ALL=C grep -q "$(printf '\033')" "$TMP_ROOT/out"; then
+    fail "NO_COLOR=0 output contains escape bytes"
+else
+    pass "NO_COLOR=0 output contains no escape bytes"
+fi
+
+CASE="$TMP_ROOT/no-color-child-bytes"
+mkdir -p "$CASE"
+CHILD_CMD="printf '\033[31mred\033[0m \377\n'"
+printf '[%s] ' "$CHILD_CMD" >"$TMP_ROOT/expected"
+printf '\033[31mred\033[0m \377\n' >>"$TMP_ROOT/expected"
+(
+    cd "$CASE" || exit 1
+    env NO_COLOR=1 "$BIN" "$CHILD_CMD"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "NO_COLOR child bytes exits 0" 0 "$?"
+if cmp -s "$TMP_ROOT/expected" "$TMP_ROOT/out"; then
+    pass "NO_COLOR preserves child ANSI and non-UTF-8 bytes"
+else
+    fail "NO_COLOR altered child bytes (expected $(od -An -tx1 "$TMP_ROOT/expected"), got $(od -An -tx1 "$TMP_ROOT/out"))"
+fi
+
+CASE="$TMP_ROOT/no-color-empty"
+mkdir -p "$CASE"
+printf '\033[32m[echo color]\033[0m color\n' >"$TMP_ROOT/expected"
+(
+    cd "$CASE" || exit 1
+    env NO_COLOR= "$BIN" "echo color"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "empty NO_COLOR raw command exits 0" 0 "$?"
+if cmp -s "$TMP_ROOT/expected" "$TMP_ROOT/out"; then
+    pass "empty NO_COLOR keeps colored prefix"
+else
+    fail "empty NO_COLOR lost colored prefix (expected $(od -An -tx1 "$TMP_ROOT/expected"), got $(od -An -tx1 "$TMP_ROOT/out"))"
+fi
+
+CASE="$TMP_ROOT/no-color-default"
+mkdir -p "$CASE"
+printf '\033[32m[echo default]\033[0m default\n' >"$TMP_ROOT/expected"
+(
+    cd "$CASE" || exit 1
+    env -u NO_COLOR "$BIN" "echo default"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "default raw command exits 0" 0 "$?"
+if cmp -s "$TMP_ROOT/expected" "$TMP_ROOT/out"; then
+    pass "default keeps colored prefix"
+else
+    fail "default lost colored prefix (expected $(od -An -tx1 "$TMP_ROOT/expected"), got $(od -An -tx1 "$TMP_ROOT/out"))"
+fi
+
+CASE="$TMP_ROOT/no-color-config"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.demo]
+bg = "echo bg-out; touch bg-done"
+fg = "i=0; while [ ! -e bg-done ] && [ $i -lt 100 ]; do sleep 0.02; i=$((i+1)); done; echo fg-out"
+EOF
+(
+    cd "$CASE" || exit 1
+    env NO_COLOR=1 "$BIN" demo
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "NO_COLOR config exits 0" 0 "$?"
+assert_line "NO_COLOR config fg remains unprefixed" "$TMP_ROOT/out" "fg-out"
+assert_line "NO_COLOR config bg prefix has no ANSI or reset" "$TMP_ROOT/out" "[bg:demo] bg-out"
+if LC_ALL=C grep -q "$(printf '\033')" "$TMP_ROOT/out"; then
+    fail "NO_COLOR config output contains escape bytes"
+else
+    pass "NO_COLOR config output contains no escape bytes"
+fi
+
 # 3. Multiple raw commands: both run, stdout and stderr are captured per command.
 CASE="$TMP_ROOT/raw-multi"
 mkdir -p "$CASE"

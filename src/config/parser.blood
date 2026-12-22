@@ -1,0 +1,290 @@
+namespace ronq.config.parser
+
+/// Trim ASCII whitespace from both ends of `input`.
+pub fn trim(input: str) -> str {
+    input.trim()
+}
+
+/// Remove a `#` comment that is outside double quotes.
+pub fn strip_comments(line: str) -> str {
+    let in_quotes = false
+    let escaped = false
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if escaped {
+            escaped = false
+            continue
+        }
+        let backslash: u8 = '\\'
+        if c == backslash {
+            escaped = true
+            continue
+        }
+        let quote: u8 = '"'
+        if c == quote {
+            in_quotes = !in_quotes
+            continue
+        }
+        let hash: u8 = '#'
+        if c == hash && !in_quotes {
+            return line[..i]
+        }
+    }
+    line.clone()
+}
+
+/// Parse one double-quoted TOML string with basic escapes.
+pub fn parse_toml_string(value: str, line_number: u64) -> Result<str, str> {
+    let quote: u8 = '"'
+    if value.len() < 2 || value.byte(0) != quote || value.byte(value.len() - 1) != quote {
+        return .Err("ronq.toml:${line_number}: expected quoted string value")
+    }
+
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    let backslash: u8 = '\\'
+    let i: u64 = 1
+    while i + 1 < value.len() {
+        let c = value.byte(i)
+        if c != backslash {
+            out.push_byte(c)
+            i += 1
+            continue
+        }
+
+        if i + 1 >= value.len() - 1 {
+            return .Err("ronq.toml:${line_number}: dangling escape in string")
+        }
+
+        i += 1
+        let next = value.byte(i)
+        match next {
+            'n' => out.push_byte('\n'),
+            'r' => out.push_byte('\r'),
+            't' => out.push_byte('\t'),
+            '\\' => out.push_byte('\\'),
+            '"' => out.push_byte('"'),
+            _ => {
+                let seq: view str = value[i..i + 1]
+                return .Err("ronq.toml:${line_number}: unsupported escape sequence \\$seq")
+            },
+        }
+        i += 1
+    }
+
+    let text = try {
+        out.to_str()?
+    } catch {
+        std.Malformed { at: _ } => return .Err("ronq.toml:${line_number}: invalid UTF-8 in string"),
+    }
+    .Ok(text)
+}
+
+/// Parse a quoted string or an array of quoted strings.
+pub fn parse_toml_string_list(value: str, line_number: u64) -> Result<Vec<str>, str> {
+    if value.is_empty() {
+        return .Err("ronq.toml:${line_number}: expected quoted string or array")
+    }
+
+    let bracket: u8 = '['
+    if value.byte(0) != bracket {
+        return match parse_toml_string(value, line_number) {
+            .Ok(single) => {
+                let values = Vec.new<str>()
+                values.push(move single)
+                .Ok(values)
+            },
+            .Err(message) => .Err(message),
+        }
+    }
+
+    let close: u8 = ']'
+    if value.byte(value.len() - 1) != close {
+        return .Err("ronq.toml:${line_number}: malformed array value")
+    }
+
+    let inner = trim(value[1..value.len() - 1])
+    let out = Vec.new<str>()
+    if inner.is_empty() {
+        return .Ok(out)
+    }
+
+    let token_start: u64 = 0
+    let in_quotes = false
+    let escaped = false
+    let i: u64 = 0
+    let comma: u8 = ','
+    let quote: u8 = '"'
+    let backslash: u8 = '\\'
+    while i <= inner.len() {
+        let at_end = i == inner.len()
+        let c: u8 = if at_end { comma } else { inner.byte(i) }
+
+        if !at_end {
+            if escaped {
+                escaped = false
+                i += 1
+                continue
+            }
+            if c == backslash {
+                escaped = true
+                i += 1
+                continue
+            }
+            if c == quote {
+                in_quotes = !in_quotes
+                i += 1
+                continue
+            }
+        }
+
+        if (at_end || c == comma) && !in_quotes {
+            let token = trim(inner[token_start..i])
+            if token.is_empty() {
+                return .Err("ronq.toml:${line_number}: empty array element")
+            }
+
+            match parse_toml_string(token, line_number) {
+                .Ok(parsed) => out.push(move parsed),
+                .Err(message) => return .Err(message),
+            }
+            token_start = i + 1
+        }
+        i += 1
+    }
+
+    if in_quotes || escaped {
+        return .Err("ronq.toml:${line_number}: malformed array value")
+    }
+
+    .Ok(out)
+}
+
+struct PartialConfig {
+    bg: Vec<str>,
+    fg: Option<str>,
+}
+
+struct PartialEntry {
+    name: str,
+    config: PartialConfig,
+}
+
+fn find_entry(entries: Vec<PartialEntry>, name: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Parse all `[configs.<name>]` sections out of TOML text.
+pub fn parse_configs_text(text: str) -> Result<ronq.config.types.ConfigMap, str> {
+    let entries = Vec.new<PartialEntry>()
+    let current: Option<u64> = .None
+    let line_number: u64 = 0
+
+    for raw_line in text.split("\n") {
+        line_number += 1
+        let line = trim(strip_comments(raw_line))
+        if line.is_empty() {
+            continue
+        }
+
+        let open: u8 = '['
+        let close: u8 = ']'
+        if line.byte(0) == open {
+            if line.byte(line.len() - 1) != close {
+                return .Err("ronq.toml:${line_number}: malformed section header")
+            }
+
+            let section_name = trim(line[1..line.len() - 1])
+            let prefix = "configs."
+            if !section_name.starts_with(prefix) {
+                return .Err("ronq.toml:${line_number}: unsupported section [$section_name] (expected [configs.<name>])")
+            }
+
+            let name = trim(section_name[prefix.len()..])
+            if name.is_empty() {
+                return .Err("ronq.toml:${line_number}: empty config name in section")
+            }
+
+            match find_entry(entries, name) {
+                .Some(index) => current = .Some(index),
+                .None => {
+                    entries.push(PartialEntry {
+                        name,
+                        config: PartialConfig { bg: Vec.new(), fg: .None },
+                    })
+                    current = .Some(entries.len() - 1)
+                },
+            }
+            continue
+        }
+
+        let index = match current {
+            .Some(index) => index,
+            .None => return .Err("ronq.toml:${line_number}: key/value outside [configs.<name>] section"),
+        }
+
+        let eq = try {
+            line.find("=")?
+        } catch {
+            std.NotFound {} => return .Err("ronq.toml:${line_number}: expected key = value"),
+        }
+
+        let key = trim(line[..eq])
+        let value_text = trim(line[eq + 1..])
+
+        if key == "bg" {
+            let values = match parse_toml_string_list(value_text, line_number) {
+                .Ok(values) => values,
+                .Err(message) => return .Err(message),
+            }
+            for value in move values {
+                entries[index].config.bg.push(move value)
+            }
+        } else if key == "fg" {
+            let value = match parse_toml_string(value_text, line_number) {
+                .Ok(value) => value,
+                .Err(message) => return .Err(message),
+            }
+            entries[index].config.fg = .Some(value)
+        } else {
+            return .Err("ronq.toml:${line_number}: unsupported key '$key' (allowed: bg, fg)")
+        }
+    }
+
+    let configs = ronq.config.types.ConfigMap.new()
+    for entry in move entries {
+        let fg = match entry.config.fg {
+            .Some(value) => value,
+            .None => return .Err("ronq.toml: config '${entry.name}' is missing required non-empty 'fg'"),
+        }
+        if trim(fg).is_empty() {
+            return .Err("ronq.toml: config '${entry.name}' is missing required non-empty 'fg'")
+        }
+        for bg_command in entry.config.bg {
+            if trim(bg_command).is_empty() {
+                return .Err("ronq.toml: config '${entry.name}' has empty 'bg'")
+            }
+        }
+        configs.entries.push(ronq.config.types.ConfigEntry {
+            name: entry.name,
+            config: ronq.config.types.NamedConfig { bg: entry.config.bg, fg },
+        })
+    }
+
+    .Ok(configs)
+}
+
+/// Read and parse a `ronq.toml` file.
+pub fn load_configs_from_file(path: str) -> Result<ronq.config.types.ConfigMap, str> needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => return .Err("Failed to read $path"),
+        std.Malformed { at: _ } => return .Err("Failed to read $path"),
+    }
+    parse_configs_text(text)
+}

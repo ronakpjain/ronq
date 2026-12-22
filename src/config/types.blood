@@ -1,0 +1,70 @@
+namespace ronq.config.types
+
+/// Selected execution mode for an invocation.
+@derive(Copy, Eq, Show)
+pub enum RunMode {
+    Raw,
+    Config,
+    Error,
+}
+
+/// One foreground command and any background commands run alongside it.
+pub struct NamedConfig {
+    pub bg: Vec<str>,
+    pub fg: str,
+}
+
+/// One named configuration in `ronq.toml`.
+pub struct ConfigEntry {
+    pub name: str,
+    pub config: NamedConfig,
+}
+
+/// Named configurations parsed from `ronq.toml`.
+pub struct ConfigMap {
+    pub entries: Vec<ConfigEntry>,
+}
+
+/// Create an empty configuration map.
+pub fn ConfigMap.new() -> ConfigMap {
+    ConfigMap { entries: Vec.new() }
+}
+
+/// Number of configurations in the map.
+pub fn ConfigMap.len(configs: ConfigMap) -> u64 {
+    configs.entries.len()
+}
+
+/// Whether a configuration with `name` exists.
+pub fn ConfigMap.contains(configs: ConfigMap, name: str) -> bool {
+    for entry in configs.entries {
+        if entry.name == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Clone the configuration named `name`, if present.
+pub fn ConfigMap.lookup(configs: ConfigMap, name: str) -> Option<NamedConfig> {
+    for entry in configs.entries {
+        if entry.name == name {
+            return .Some(entry.config.clone())
+        }
+    }
+    .None
+}
+
+/// What a single command-line invocation resolves to.
+pub enum Resolution {
+    Raw {
+        commands: Vec<str>,
+    },
+    Config {
+        name: str,
+        config: NamedConfig,
+    },
+    Error {
+        message: str,
+    },
+}

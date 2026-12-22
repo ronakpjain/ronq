@@ -1,0 +1,63 @@
+namespace ronq.config.cli
+
+fn commands_from(args: [str]) -> Vec<str> {
+    let commands = Vec.new<str>()
+    for i in 1..args.len() {
+        commands.push(args[i].clone())
+    }
+    commands
+}
+
+/// Resolve arguments against already-loaded config text when present.
+pub fn resolve_cli_with(args: [str], config_text: Option<str>) -> ronq.config.types.Resolution {
+    if args.len() < 2 {
+        return .Error { message: "missing arguments" }
+    }
+
+    let commands = commands_from(args)
+    if commands.len() != 1 {
+        return .Raw { commands }
+    }
+
+    let key = commands[0].clone()
+    if config_text is .Some(text) {
+        let configs = match ronq.config.parser.parse_configs_text(text) {
+            .Ok(configs) => configs,
+            .Err(message) => return .Error { message },
+        }
+        match configs.lookup(key) {
+            .Some(config) => return .Config { name: key, config },
+            .None => return .Raw { commands },
+        }
+    }
+
+    .Raw { commands }
+}
+
+/// Resolve command-line arguments, reading `./ronq.toml` when needed.
+pub fn resolve_cli(args: [str]) -> ronq.config.types.Resolution needs { std.sys.Fs } {
+    if args.len() < 2 {
+        return .Error { message: "missing arguments" }
+    }
+
+    if args.len() != 2 {
+        return .Raw { commands: commands_from(args) }
+    }
+
+    let exists = try {
+        std.sys.Fs.exists("ronq.toml")?
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => false,
+    }
+    if !exists {
+        return .Raw { commands: commands_from(args) }
+    }
+
+    let text = try {
+        std.sys.Fs.read_text("ronq.toml")?
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => return .Error { message: "Failed to read ronq.toml" },
+        std.Malformed { at: _ } => return .Error { message: "Failed to read ronq.toml" },
+    }
+    resolve_cli_with(args, .Some(text))
+}

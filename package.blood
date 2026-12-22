@@ -2,4 +2,5 @@ Package {
     name: "ronq"
     version: "0.1.0"
     entry: "ronq.main"
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

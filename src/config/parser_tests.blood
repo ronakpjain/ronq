@@ -1,0 +1,274 @@
+namespace ronq.config.parser_tests
+
+fn parse_ok(text: str) -> ronq.config.types.ConfigMap needs { std.test.Asserts } {
+    match ronq.config.parser.parse_configs_text(text) {
+        .Ok(configs) => configs,
+        .Err(message) => {
+            std.test.assert_eq("parse ok", message, "")
+            ronq.config.types.ConfigMap.new()
+        },
+    }
+}
+
+fn parse_err(text: str) -> str needs { std.test.Asserts } {
+    match ronq.config.parser.parse_configs_text(text) {
+        .Ok(_) => {
+            std.test.assert_eq("expected parse error", "ok", "err")
+            ""
+        },
+        .Err(message) => message,
+    }
+}
+
+test "trim removes ASCII whitespace at both ends only" {
+    assert ronq.config.parser.trim("  hello \t\r\n") == "hello"
+    assert ronq.config.parser.trim("") == ""
+    assert ronq.config.parser.trim(" \t\r\n ") == ""
+    assert ronq.config.parser.trim("a b") == "a b"
+    assert ronq.config.parser.trim("  a b  ") == "a b"
+    assert ronq.config.parser.trim("# not a comment") == "# not a comment"
+}
+
+test "strip_comments respects quotes and escapes" {
+    assert ronq.config.parser.strip_comments("plain") == "plain"
+    assert ronq.config.parser.strip_comments("# whole line") == ""
+    assert ronq.config.parser.strip_comments("fg = \"echo hi\" # trailing") == "fg = \"echo hi\" "
+    assert ronq.config.parser.strip_comments("bg = \"echo # kept\"") == "bg = \"echo # kept\""
+    assert ronq.config.parser.strip_comments("bg = \"a\\\" # kept\" # gone") == "bg = \"a\\\" # kept\" "
+    assert ronq.config.parser.strip_comments("value\\#escaped") == "value\\#escaped"
+    assert ronq.config.parser.strip_comments("hash after backslash \\\\ # gone") == "hash after backslash \\\\ "
+    assert ronq.config.parser.strip_comments("x#y") == "x"
+}
+
+test "parse_toml_string handles plain strings and escapes" {
+    assert ronq.config.parser.parse_toml_string("\"hello\"", 1u64).ok() is .Some("hello")
+    assert ronq.config.parser.parse_toml_string("\"\"", 2u64).ok() is .Some("")
+    assert ronq.config.parser.parse_toml_string("\"a\\nb\\rc\\td\\\\\\\"e\"", 3u64).ok() is .Some("a\nb\rc\td\\\"e")
+    assert ronq.config.parser.parse_toml_string("\"with # hash and = sign\"", 4u64).ok() is .Some("with # hash and = sign")
+}
+
+test "parse_toml_string rejects malformed values with line numbers" {
+    assert ronq.config.parser.parse_toml_string("hello", 7u64).err() == .Some("ronq.toml:7: expected quoted string value")
+    assert ronq.config.parser.parse_toml_string("\"hello", 8u64).err() == .Some("ronq.toml:8: expected quoted string value")
+    assert ronq.config.parser.parse_toml_string("\"", 9u64).err() == .Some("ronq.toml:9: expected quoted string value")
+    assert ronq.config.parser.parse_toml_string(r#""abc\""#, 10u64).err() == .Some("ronq.toml:10: dangling escape in string")
+    assert ronq.config.parser.parse_toml_string("\"a\\xb\"", 11u64).err() == .Some("ronq.toml:11: unsupported escape sequence \\x")
+}
+
+test "parse_toml_string_list handles single strings and arrays" {
+    let single = ronq.config.parser.parse_toml_string_list("\"one\"", 1u64).ok() ?? Vec.new<str>()
+    assert single.len() == 1u64
+    assert single[0] == "one"
+
+    let empty = ronq.config.parser.parse_toml_string_list("[]", 2u64).ok() ?? {
+        let bad = Vec.new<str>()
+        bad.push("wrong")
+        bad
+    }
+    assert empty.len() == 0u64
+
+    let spaced = ronq.config.parser.parse_toml_string_list("[  ]", 3u64).ok() ?? Vec.new<str>()
+    assert spaced.len() == 0u64
+
+    let many = ronq.config.parser.parse_toml_string_list("[\"a\", \"b,c\", \"d\\\"e\"]", 4u64).ok() ?? Vec.new<str>()
+    assert many.len() == 3u64
+    assert many[0] == "a"
+    assert many[1] == "b,c"
+    assert many[2] == "d\"e"
+
+    let with_empty = ronq.config.parser.parse_toml_string_list("[\"\", \"x\"]", 5u64).ok() ?? Vec.new<str>()
+    assert with_empty.len() == 2u64
+    assert with_empty[0] == ""
+    assert with_empty[1] == "x"
+}
+
+test "parse_toml_string_list rejects malformed arrays" {
+    assert ronq.config.parser.parse_toml_string_list("", 1u64).err() == .Some("ronq.toml:1: expected quoted string or array")
+    assert ronq.config.parser.parse_toml_string_list("[\"a\"", 2u64).err() == .Some("ronq.toml:2: malformed array value")
+    assert ronq.config.parser.parse_toml_string_list("[\"a\"]", 2u64).err() == .None
+    assert ronq.config.parser.parse_toml_string_list("[\"a\"]", 2u64).ok() is .Some(_)
+    assert ronq.config.parser.parse_toml_string_list("[\"a\",]", 3u64).err() == .Some("ronq.toml:3: empty array element")
+    assert ronq.config.parser.parse_toml_string_list("[\"a\", , \"b\"]", 4u64).err() == .Some("ronq.toml:4: empty array element")
+    assert ronq.config.parser.parse_toml_string_list("[\"a]", 5u64).err() == .Some("ronq.toml:5: malformed array value")
+    assert ronq.config.parser.parse_toml_string_list("[\"a\\q\"]", 6u64).err() == .Some("ronq.toml:6: unsupported escape sequence \\q")
+    assert ronq.config.parser.parse_toml_string_list("[a]", 7u64).err() == .Some("ronq.toml:7: expected quoted string value")
+}
+
+test "parse_configs_text parses a single config with comments" {
+    let configs = parse_ok("""
+        # demo config
+        [configs.demo]
+        bg = "echo bg-out; echo bg-err >&2"
+        fg = "echo fg-out" # inline comment
+    """)
+    assert configs.len() == 1u64
+    assert configs.contains("demo")
+    assert !configs.contains("other")
+    let config = configs.lookup("demo") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+    assert config.fg == "echo fg-out"
+    assert config.bg.len() == 1u64
+    assert config.bg[0] == "echo bg-out; echo bg-err >&2"
+}
+
+test "parse_configs_text handles arrays, escapes, and repeated keys" {
+    let configs = parse_ok("""
+        [configs.multi]
+        bg = ["echo one", "echo \\"two\\"", "printf 'a\\tb\\n'"]
+        bg = "echo three"
+        fg = "echo fg\\nline"
+    """)
+    let config = configs.lookup("multi") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+    assert config.bg.len() == 4u64
+    assert config.bg[0] == "echo one"
+    assert config.bg[1] == "echo \"two\""
+    assert config.bg[2] == "printf 'a\tb\n'"
+    assert config.bg[3] == "echo three"
+    assert config.fg == "echo fg\nline"
+}
+
+test "parse_configs_text merges duplicate sections and trims section names" {
+    let configs = parse_ok("""
+        [ configs.dev ]
+        bg = "bg-one"
+        fg = "fg-one"
+
+        [configs.other]
+        fg = "other-fg"
+
+        [configs.dev]
+        bg = ["bg-two", "bg-three"]
+    """)
+    assert configs.len() == 2u64
+    let dev = configs.lookup("dev") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+    assert dev.fg == "fg-one"
+    assert dev.bg.len() == 3u64
+    assert dev.bg[0] == "bg-one"
+    assert dev.bg[1] == "bg-two"
+    assert dev.bg[2] == "bg-three"
+    let other = configs.lookup("other") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+    assert other.fg == "other-fg"
+    assert other.bg.len() == 0u64
+}
+
+test "parse_configs_text rejects malformed headers and sections" {
+    assert parse_err("[configs.x\nfg = \"true\"\n") == "ronq.toml:1: malformed section header"
+    assert parse_err("[other.x]\nfg = \"true\"\n") == "ronq.toml:1: unsupported section [other.x] (expected [configs.<name>])"
+    assert parse_err("[configs.]\nfg = \"true\"\n") == "ronq.toml:1: empty config name in section"
+    assert parse_err("[configs.  ]\nfg = \"true\"\n") == "ronq.toml:1: empty config name in section"
+}
+
+test "parse_configs_text rejects keys outside configs and missing equals" {
+    assert parse_err("fg = \"true\"\n") == "ronq.toml:1: key/value outside [configs.<name>] section"
+    assert parse_err("\n# comment\nfg = \"true\"\n") == "ronq.toml:3: key/value outside [configs.<name>] section"
+    assert parse_err("[configs.x]\nfg \"true\"\n") == "ronq.toml:2: expected key = value"
+    assert parse_err("[configs.x]\nfg = \"true\"\nbad = 1\n") == "ronq.toml:3: unsupported key 'bad' (allowed: bg, fg)"
+}
+
+test "parse_configs_text validates required fg and non-empty bg" {
+    assert parse_err("[configs.x]\nbg = \"true\"\n") == "ronq.toml: config 'x' is missing required non-empty 'fg'"
+    assert parse_err("[configs.x]\nfg = \"   \"\n") == "ronq.toml: config 'x' is missing required non-empty 'fg'"
+    assert parse_err("[configs.x]\nbg = \"ok\"\nfg = \"\"\n") == "ronq.toml: config 'x' is missing required non-empty 'fg'"
+    assert parse_err("[configs.x]\nbg = \"   \"\nfg = \"true\"\n") == "ronq.toml: config 'x' has empty 'bg'"
+    assert parse_err("[configs.x]\nbg = [\"ok\", \"\"]\nfg = \"true\"\n") == "ronq.toml: config 'x' has empty 'bg'"
+}
+
+test "parse_configs_text reports line number through comments and blanks" {
+    assert parse_err("# line 1\n\n[configs.x]\nfg = \"true\"\nbad = oops\n") == "ronq.toml:5: unsupported key 'bad' (allowed: bg, fg)"
+    assert parse_err("[configs.x]\nbg = [\"a\", ]\nfg = \"true\"\n") == "ronq.toml:2: empty array element"
+    assert parse_err("[configs.x]\nfg = \"bad\\z\"\n") == "ronq.toml:2: unsupported escape sequence \\z"
+}
+
+test "parse_configs_text rejects duplicate validation errors deterministically" {
+    let error = parse_err("[configs.alpha]\nfg = \"ok\"\n\n[configs.beta]\nbg = \"x\"\n")
+    assert error == "ronq.toml: config 'beta' is missing required non-empty 'fg'"
+}
+
+test "load_configs_from_file reads a file through the filesystem service" {
+    provide { std.sys.MemFs } {
+        let written = try {
+            std.sys.write_text("ronq.toml", "[configs.loaded]\nbg = \"bg\"\nfg = \"fg\"\n")?
+            true
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => false,
+        }
+        assert written
+        let configs = match ronq.config.parser.load_configs_from_file("ronq.toml") {
+            .Ok(configs) => configs,
+            .Err(message) => {
+                std.test.assert_eq("load error", message, "")
+                ronq.config.types.ConfigMap.new()
+            },
+        }
+        assert configs.len() == 1u64
+        let config = configs.lookup("loaded") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+        assert config.fg == "fg"
+        assert config.bg[0] == "bg"
+    }
+}
+
+test "load_configs_from_file reports missing files" {
+    provide { std.sys.MemFs } {
+        let result = ronq.config.parser.load_configs_from_file("missing.toml")
+        assert result.err() == .Some("Failed to read missing.toml")
+    }
+}
+
+test "property: generated configs round-trip through the parser" {
+    verify.property(seed: 7u64, trials: 128u64) { mut t =>
+        let alphabet = "abcdefghijklmnopqrstuvwxyz0123456789 _-"
+        let len = t.uint_span(1u64, 24u64)
+        let command = ""
+        for _ in 0..len {
+            let index = t.uint_span(0u64, alphabet.len() - 1u64)
+            let ch: view str = alphabet[index..index + 1u64]
+            command.push(ch)
+        }
+        t.show("command", command)
+        let text = "[configs.prop]\nfg = \"$command\"\n"
+        let configs = match ronq.config.parser.parse_configs_text(text) {
+            .Ok(configs) => configs,
+            .Err(message) => {
+                t.show("error", message)
+                return false
+            },
+        }
+        match configs.lookup("prop") {
+            .Some(config) => config.fg == command,
+            .None => false,
+        }
+    }
+}
+
+test "property: strip_comments is idempotent" {
+    verify.property(seed: 11u64, trials: 200u64) { mut t =>
+        let alphabet = "ab #\"\\"
+        let len = t.uint_span(0u64, 20u64)
+        let input = ""
+        for _ in 0..len {
+            let index = t.uint_span(0u64, alphabet.len() - 1u64)
+            let ch: view str = alphabet[index..index + 1u64]
+            input.push(ch)
+        }
+        let once = ronq.config.parser.strip_comments(input)
+        let twice = ronq.config.parser.strip_comments(once)
+        twice == once
+    }
+}
+
+test "property: trim is idempotent and strips edges" {
+    verify.property(seed: 13u64, trials: 200u64) { mut t =>
+        let alphabet = "ab \t\r\n"
+        let len = t.uint_span(0u64, 20u64)
+        let input = ""
+        for _ in 0..len {
+            let index = t.uint_span(0u64, alphabet.len() - 1u64)
+            let ch: view str = alphabet[index..index + 1u64]
+            input.push(ch)
+        }
+        let trimmed = ronq.config.parser.trim(input)
+        let again = ronq.config.parser.trim(trimmed)
+        let first = if trimmed.len() == 0u64 { false } else { trimmed.byte(0) != ' ' && trimmed.byte(0) != '\t' && trimmed.byte(0) != '\n' && trimmed.byte(0) != '\r' }
+        let last = if trimmed.len() == 0u64 { false } else { trimmed.byte(trimmed.len() - 1u64) != ' ' && trimmed.byte(trimmed.len() - 1u64) != '\t' && trimmed.byte(trimmed.len() - 1u64) != '\n' && trimmed.byte(trimmed.len() - 1u64) != '\r' }
+        trimmed == again && (trimmed.len() == 0u64 || (first && last))
+    }
+}

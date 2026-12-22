@@ -1,0 +1,150 @@
+namespace ronq.config.cli_tests
+
+fn raw_commands(args: [str], config: Option<str>) -> Vec<str> needs { std.test.Asserts } {
+    match ronq.config.cli.resolve_cli_with(args, config) {
+        .Raw { commands } => commands,
+        _ => {
+            std.test.assert_eq("expected raw resolution", "raw", "other")
+            Vec.new()
+        },
+    }
+}
+
+fn raw_one(args: [str], config: Option<str>) -> str needs { std.test.Asserts } {
+    let commands = raw_commands(args, config)
+    assert commands.len() == 1u64
+    commands[0].clone()
+}
+
+test "resolve_cli_with rejects missing arguments" {
+    let resolution = ronq.config.cli.resolve_cli_with([], .None)
+    match resolution {
+        .Error { message } => assert message == "missing arguments",
+        _ => assert false,
+    }
+    let only_program = ronq.config.cli.resolve_cli_with(["ronq"], .None)
+    match only_program {
+        .Error { message } => assert message == "missing arguments",
+        _ => assert false,
+    }
+}
+
+test "resolve_cli_with treats multiple arguments as raw commands" {
+    let commands = raw_commands(["ronq", "echo alpha", "echo beta"], .None)
+    assert commands.len() == 2u64
+    assert commands[0] == "echo alpha"
+    assert commands[1] == "echo beta"
+}
+
+test "resolve_cli_with treats a single unmatched argument as raw" {
+    assert raw_one(["ronq", "echo hello"], .None) == "echo hello"
+    assert raw_one(["ronq", "missing"], .Some("[configs.other]\nfg = \"true\"\n")) == "missing"
+    assert raw_one(["ronq", "echo hello"], .Some("")) == "echo hello"
+}
+
+test "resolve_cli_with selects a matching config" {
+    let text = "[configs.demo]\nbg = [\"one\", \"two\"]\nfg = \"three\"\n[configs.other]\nfg = \"four\"\n"
+    let resolution = ronq.config.cli.resolve_cli_with(["ronq", "demo"], .Some(text))
+    match resolution {
+        .Config { name, config } => {
+            assert name == "demo"
+            assert config.fg == "three"
+            assert config.bg.len() == 2u64
+            assert config.bg[0] == "one"
+            assert config.bg[1] == "two"
+        },
+        _ => assert false,
+    }
+}
+
+test "resolve_cli_with propagates config parse errors even for unmatched names" {
+    let resolution = ronq.config.cli.resolve_cli_with(["ronq", "anything"], .Some("[configs.x]\nbg = \"true\"\n"))
+    match resolution {
+        .Error { message } => assert message == "ronq.toml: config 'x' is missing required non-empty 'fg'",
+        _ => assert false,
+    }
+    let bad_key = ronq.config.cli.resolve_cli_with(["ronq", "x"], .Some("[configs.x]\nfg = \"true\"\nbad = 1\n"))
+    match bad_key {
+        .Error { message } => assert message == "ronq.toml:3: unsupported key 'bad' (allowed: bg, fg)",
+        _ => assert false,
+    }
+}
+
+test "resolve_cli selects config from the virtual filesystem" {
+    provide { std.sys.MemFs } {
+        let text = "[configs.demo]\nbg = \"echo bg\"\nfg = \"echo fg\"\n"
+        try {
+            std.sys.write_text("ronq.toml", text)?
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => assert false,
+        }
+        let resolution = ronq.config.cli.resolve_cli(["ronq", "demo"])
+        match resolution {
+            .Config { name, config } => {
+                assert name == "demo"
+                assert config.fg == "echo fg"
+                assert config.bg.len() == 1u64
+                assert config.bg[0] == "echo bg"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "resolve_cli falls back to raw without a config file" {
+    provide { std.sys.MemFs } {
+        let resolution = ronq.config.cli.resolve_cli(["ronq", "echo raw"])
+        match resolution {
+            .Raw { commands } => {
+                assert commands.len() == 1u64
+                assert commands[0] == "echo raw"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "resolve_cli treats multiple arguments as raw without reading the config" {
+    provide { std.sys.MemFs } {
+        let resolution = ronq.config.cli.resolve_cli(["ronq", "echo one", "echo two"])
+        match resolution {
+            .Raw { commands } => {
+                assert commands.len() == 2u64
+                assert commands[0] == "echo one"
+                assert commands[1] == "echo two"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "property: raw arguments round-trip in order" {
+    verify.property(seed: 19u64, trials: 100u64) { mut t =>
+        let count = t.uint_span(2u64, 6u64)
+        let args = Vec.new<str>()
+        args.push("ronq")
+        let expected = Vec.new<str>()
+        for i in 0..count {
+            let word = ""
+            word.push_u64(i)
+            let cmd = "echo "
+            cmd.push(word)
+            args.push(cmd.clone())
+            expected.push(cmd)
+        }
+        match ronq.config.cli.resolve_cli_with(args, .None) {
+            .Raw { commands } => {
+                if commands.len() != expected.len() {
+                    return false
+                }
+                for i in 0..commands.len() {
+                    if commands[i] != expected[i] {
+                        return false
+                    }
+                }
+                true
+            },
+            _ => false,
+        }
+    }
+}

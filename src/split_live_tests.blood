@@ -1,0 +1,48 @@
+namespace ronq.split_live_tests
+
+priv fn cleanup(move term: pty.Pty) needs { pty.PtySys, std.os.Libc } {
+    let _ = pty.Pty.kill_and_close(move term)
+}
+
+priv fn expect_output(mut term: pty.Pty, mut buf: std.bytes.Bytes, needle: str)
+    needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let deadline = std.perf.now_ns() + 5_000_000_000u64
+    loop {
+        if std.text.from_utf8_lossy(buf.view_of()).contains(needle) { return }
+        let now = std.perf.now_ns()
+        if now >= deadline || term.read_within(mut buf, std.time.nanos(deadline - now))? == 0 {
+            fail std.sys.io(.TimedOut, needle)
+        }
+    }
+}
+
+test "split routes keyboard and mouse focus between two live terminals" {
+    provide { pty.PtySys, std.os.Libc } {
+        // Only the shell can produce these replies: a terminal echo alone can't pass.
+        let left = "test -t 0 && test -t 1 && test -t 2 || exit 2; echo left-ready; read a; echo left:$$a; read b; echo clicked:$$b; exec sleep 10"
+        let right = "test -t 0 && test -t 1 && test -t 2 || exit 2; echo right-ready >&2; read a; echo right:$$a; read b; echo alive:$$b; read c"
+        let term = pty.Pty.spawn("./ronq", ["--split", left, right], pty.SpawnOptions.new(pty.WinSize.new(30, 100)))?
+        errdefer cleanup(move term)
+        let buf = std.bytes.Bytes.new()
+        expect_output(mut term, mut buf, "left-ready")?
+        expect_output(mut term, mut buf, "right-ready")?
+        term.write_all(b"one\r")?
+        expect_output(mut term, mut buf, "left:one")?
+        term.write_all(b"\x1dtwo\r")?
+        expect_output(mut term, mut buf, "right:two")?
+        term.write_all(b"\x1b[<0;10;5M\x1b[<0;10;5mthree\r")?
+        expect_output(mut term, mut buf, "clicked:three")?
+        term.write_all(b"\x03")?
+        term.resize(pty.WinSize.new(40, 140))?
+        term.write_all(b"\x1b[<0;100;5M\x1b[<0;100;5mfour\r")?
+        expect_output(mut term, mut buf, "alive:four")?
+        term.write_all(b"done\r")?
+        let deadline = std.perf.now_ns() + 5_000_000_000u64
+        loop {
+            let now = std.perf.now_ns()
+            if now >= deadline { fail std.sys.io(.TimedOut, "split exit") }
+            if term.read_within(mut buf, std.time.nanos(deadline - now))? == 0 { break }
+        }
+        let _ = pty.Pty.close(move term)
+    }
+}

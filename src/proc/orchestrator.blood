@@ -37,11 +37,12 @@ pub fn exit_code(exit: std.sys.Exit) -> Result<u8, str> {
     }
 }
 
-fn close_watcher_quiet(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } {
+fn close_watcher_quiet(move watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
     try {
         std.sys.Signals.close(move watcher)?
+        true
     } catch {
-        std.sys.IoError { kind: _, path: _ } => (),
+        std.sys.IoError { kind: _, path: _ } => false,
     }
 }
 
@@ -106,7 +107,7 @@ pub fn run_config(
         } catch {
             std.sys.IoError { kind, path: _ } => {
                 terminate_backgrounds(move children, false)
-                close_watcher_quiet(move watcher)
+                let _ = close_watcher_quiet(move watcher)
                 return .Err(ronq.proc.orchestrator.background_start_error(i, kind))
             },
         }
@@ -125,7 +126,7 @@ pub fn run_config(
     } catch {
         std.sys.IoError { kind, path: _ } => {
             terminate_backgrounds(move children, false)
-            close_watcher_quiet(move watcher)
+            let _ = close_watcher_quiet(move watcher)
             return .Err(ronq.proc.orchestrator.foreground_start_error(kind))
         },
     }
@@ -149,7 +150,7 @@ pub fn run_config(
             std.sys.IoError { kind: _, path: _ } => {
                 foreground.abort()
                 terminate_backgrounds(move children, true)
-                close_watcher_quiet(move watcher)
+                let _ = close_watcher_quiet(move watcher)
                 return .Err("waitpid failed for foreground process")
             },
         }
@@ -250,7 +251,7 @@ pub fn run_config(
         std.sys.IoError { kind: _, path: _ } => std.sys.Exit.Unknown,
     }
     terminate_backgrounds(move children, false)
-    close_watcher_quiet(move watcher)
+    let _ = close_watcher_quiet(move watcher)
 
     let final_exit = match fg_exit {
         .Some(exit) => exit,

@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   build-and-test:
-    name: ${{ matrix.os }} / ${{ matrix.cxx }}
+    name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -27,17 +27,19 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            cxx: g++-14
           - os: macos-latest
-            cxx: clang++
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build and test
+      - name: Install Blood
         run: |
-          if [[ "$RUNNER_OS" == Linux ]] && ! command -v "${{ matrix.cxx }}" >/dev/null 2>&1; then
+          if [[ "$RUNNER_OS" == Linux ]] && ! command -v clang >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y "${{ matrix.cxx }}"
+            sudo apt-get install -y clang
           fi
-          make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" test CXX="${{ matrix.cxx }}"
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build and test
+        run: make test

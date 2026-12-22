@@ -1,39 +1,30 @@
-CXX ?= clang++
-CXXFLAGS ?= -std=c++23 -Wall -Wextra -g
-CPPFLAGS ?= -Iinclude
+BLOOD ?= blood
 
-SRC := src/main.cpp \
-	src/core/errors.cpp \
-	src/core/pipe.cpp \
-	src/raw/command.cpp \
-	src/raw/runner.cpp \
-	src/config/parser.cpp \
-	src/config/cli.cpp \
-	src/proc/spawn.cpp \
-	src/proc/signals.cpp \
-	src/proc/orchestrator.cpp
+ifeq ($(shell uname -s),Darwin)
+BLOOD_CC ?= /usr/bin/clang
+export BLOOD_CC
+endif
 
-OBJ := $(SRC:.cpp=.o)
-DEP := $(OBJ:.o=.d)
-
+BLOOD_FLAGS ?= --dev
 BIN := ronq
+SOURCES := package.blood $(wildcard src/*.blood src/*/*.blood src/*/*/*.blood)
 
-.PHONY: all build clean test
+.PHONY: all build clean test blood-test
 
 all: build
 
 build: $(BIN)
 
 test: build
+	$(BLOOD) test
 	./tests/run.sh
 
-$(BIN): $(OBJ)
-	$(CXX) $(CXXFLAGS) -o $@ $^
+blood-test:
+	$(BLOOD) test
 
-%.o: %.cpp
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+$(BIN): $(SOURCES)
+	$(BLOOD) build ronq.main -o $@ $(BLOOD_FLAGS)
 
 clean:
-	rm -f $(BIN) $(OBJ) $(DEP)
-
--include $(DEP)
+	rm -f $(BIN)
+	rm -rf ronq.dSYM .blood

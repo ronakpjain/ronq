@@ -2,9 +2,5 @@ ronq
 ronq.dSYM
 
 .cache/
-compile_commands.json
-
-**/*.d
-**/*.o
-
 .blood/
+.DS_Store

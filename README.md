@@ -66,13 +66,15 @@ If Gatekeeper blocks the binary, you can build from source instead.
 
 ## Build from source
 
-Requires GNU Make, a POSIX shell, and a C++23 compiler with `<print>` support
-(GCC 14+ or recent Clang with libc++).
+Requires GNU Make, a POSIX shell, a Blood compiler (`blood`), and Clang 16+ for
+Blood's native backend. On macOS, `make` uses `/usr/bin/clang` by default; set
+`BLOOD_CC` to override it.
 
 ```sh
 make
 make test
 ```
 
-`make test` builds with the default debug flags and runs the integration tests.
-Release archives are built and tested with `-O2 -DNDEBUG`.
+`make test` builds the debug binary, runs the Blood test suite, and runs the
+integration tests. Release archives are built and tested with
+`make test BLOOD_FLAGS="--release"`.

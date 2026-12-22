@@ -28,18 +28,19 @@ pub fn format_line(color: str, name: str, line: [u8]) -> std.bytes.Bytes {
     out
 }
 
-/// Write one prefixed line to standard output.
-pub fn emit_line(color: str, name: str, line: [u8]) needs { std.sys.Stdio } {
+/// Write one prefixed line to standard output, returning whether it landed.
+pub fn emit_line(color: str, name: str, line: [u8]) -> bool needs { std.sys.Stdio } {
     let out = format_line(color, name, line)
     try {
         std.sys.Stdio.write_out(out.view_of())?
+        true
     } catch {
-        std.sys.IoError { kind: _, path: _ } => (),
+        std.sys.IoError { kind: _, path: _ } => false,
     }
 }
 
-/// Write one prefixed error line to standard error.
-pub fn emit_error(color: str, name: str, message: str) needs { std.sys.Stdio } {
+/// Write one prefixed error line to standard error, returning whether it landed.
+pub fn emit_error(color: str, name: str, message: str) -> bool needs { std.sys.Stdio } {
     let out = std.bytes.Bytes.with_capacity(80u64 + name.len() + message.len())
     append_prefix(mut out, color, name)
     out.push_str("Error: ")
@@ -47,8 +48,9 @@ pub fn emit_error(color: str, name: str, message: str) needs { std.sys.Stdio } {
     out.push_byte('\n')
     try {
         std.sys.Stdio.write_err_bytes(out.view_of())?
+        true
     } catch {
-        std.sys.IoError { kind: _, path: _ } => (),
+        std.sys.IoError { kind: _, path: _ } => false,
     }
 }
 
@@ -70,7 +72,7 @@ pub fn LineStream.drain_lines(mut stream: LineStream, color: str, name: str) nee
         if found is .Some(index) {
             let end = index + 1u64
             let line_slice: [u8] = stream.pending.view_range(0u64, end)
-            emit_line(color, name, line_slice)
+            let _ = emit_line(color, name, line_slice)
             stream.pending.consume(end)
         } else {
             break
@@ -88,7 +90,7 @@ pub fn LineStream.feed(mut stream: LineStream, color: str, name: str, chunk: [u8
 pub fn LineStream.finish(mut stream: LineStream, color: str, name: str) needs { std.sys.Stdio } {
     stream.drain_lines(color, name)
     if !stream.pending.is_empty() {
-        emit_line(color, name, stream.pending.view_of())
+        let _ = emit_line(color, name, stream.pending.view_of())
         stream.pending.clear()
     }
 }

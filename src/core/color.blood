@@ -19,7 +19,7 @@ pub const COLORS: [str; 10] = [
 
 /// Color for command `index`, wrapping around the palette.
 pub fn get(index: u64) -> str {
-    COLORS[index % COLORS.len()].clone()
+    COLORS[index % count()].clone()
 }
 
 /// Number of colors in the palette.

@@ -36,8 +36,13 @@ pub fn CommandRunner.size(runner: CommandRunner) -> u64 {
 
 /// Spawn all commands and stream their prefixed output until every child exits.
 pub fn CommandRunner.run_all(runner: CommandRunner) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    if runner.empty() {
+        return
+    }
+    let expected = runner.size()
     let children = std.Vec.new_linear<std.sys.IoChild>()
     let states = Vec.new<RawState>()
+    states.reserve(expected)
 
     for command in runner.commands {
         let child = try {
@@ -45,14 +50,16 @@ pub fn CommandRunner.run_all(runner: CommandRunner) needs { std.sys.Process, std
         } catch {
             std.sys.IoError { kind, path: _ } => {
                 let message = ronq.core.errors.message_for_io(kind)
-                ronq.core.output.emit_error(command.color, command.text, message)
+                let name = command.name()
+                let color = command.color()
+                let _ = ronq.core.output.emit_error(color, name, message)
                 continue
             },
         }
         children.push_linear(move child)
         states.push(RawState {
-            color: command.color.clone(),
-            name: command.text.clone(),
+            color: command.color(),
+            name: command.name(),
             stream: ronq.core.output.LineStream.new(),
             eof: false,
             done: false,

@@ -25,7 +25,8 @@ pub fn Command.color(command: Command) -> str {
 pub fn Command.spawn(command: Command) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let shell = std.sys.command("/bin/sh")
     std.sys.arg(mut shell, "-c")
-    std.sys.arg(mut shell, command.text)
+    let text = command.name()
+    std.sys.arg(mut shell, text)
     let options = std.sys.SpawnOptions.piped()
     options.stdin = .Inherit
     options.stdout = .Capture

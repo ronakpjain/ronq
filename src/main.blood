@@ -1,7 +1,69 @@
 namespace ronq
 
-/// Temporary scaffold while the rewrite lands module by module.
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("ronq: rewrite in progress")
-    0
+fn print_usage(argv0: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Usage:")
+    std.sys.Stdio.eprintln("  $argv0 <command1> [command2 ...]")
+    std.sys.Stdio.eprintln("  $argv0 <config-name>")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("Config file (optional): ./ronq.toml")
+    std.sys.Stdio.eprintln("  [configs.<name>]")
+    std.sys.Stdio.eprintln("  bg = \"<optional command>\" or [\"cmd1\", \"cmd2\"]")
+    std.sys.Stdio.eprintln("  fg = \"<required command>\"")
+}
+
+pub fn main() -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Signals,
+    std.sys.Clock,
+    std.sys.Stdio,
+} {
+    let argv0 = "ronq"
+    if std.os.argv0_bytes() is .Some(bytes) {
+        argv0 = try {
+            bytes.to_str()?
+        } catch {
+            std.Malformed { at: _ } => "ronq",
+        }
+    }
+
+    let raw_args = std.os.args()
+    if raw_args.is_empty() {
+        print_usage(argv0)
+        return 1
+    }
+
+    let args = Vec.new<str>()
+    args.push(argv0.clone())
+    for arg in move raw_args {
+        args.push(move arg)
+    }
+
+    let resolution = ronq.config.cli.resolve_cli(args)
+    match resolution {
+        .Error { message } => {
+            std.sys.Stdio.eprintln("Error: $message")
+            1
+        },
+        .Raw { commands } => {
+            let runner = ronq.raw.runner.CommandRunner.new()
+            for command in move commands {
+                runner.add(command)
+            }
+            runner.run_all()
+            0
+        },
+        .Config { name, config } => {
+            provide { ronq.proc.signals.CProc } {
+                match ronq.proc.orchestrator.run_config(name, config) {
+                    .Ok(code) => code,
+                    .Err(message) => {
+                        std.sys.Stdio.eprintln("Error: $message")
+                        1
+                    },
+                }
+            }
+        },
+    }
 }

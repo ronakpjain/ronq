@@ -17,10 +17,10 @@ test "find_newline locates the first newline" {
 
 test "emit_line and emit_error use stdout and stderr" {
     provide { std.sys.Stdio.Capture } {
-        ronq.core.output.emit_line("\x1b[33m", "demo", b"out\n")
+        assert ronq.core.output.emit_line("\x1b[33m", "demo", b"out\n")
         assert std.sys.Stdio.Capture.stdout_text()? == "\x1b[33m[demo]\x1b[0m out\n"
         assert std.sys.Stdio.Capture.stderr_text()? == ""
-        ronq.core.output.emit_error("\x1b[33m", "demo", "boom")
+        assert ronq.core.output.emit_error("\x1b[33m", "demo", "boom")
         assert std.sys.Stdio.Capture.stderr_text()? == "\x1b[33m[demo]\x1b[0m Error: boom\n"
         assert std.sys.Stdio.Capture.stdout_text()? == "\x1b[33m[demo]\x1b[0m out\n"
     }

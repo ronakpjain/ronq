@@ -1,0 +1,90 @@
+namespace ronq.config.commands_tests
+
+fn write_config(text: str) needs { std.sys.Fs, std.test.Asserts } {
+    try {
+        std.sys.write_text("ronq.toml", text)?
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => assert false,
+    }
+}
+
+fn check_ok() -> ronq.config.commands.CheckReport needs { std.sys.Fs, std.test.Asserts } {
+    match ronq.config.commands.check() {
+        .Ok(report) => report,
+        .Err(message) => {
+            std.test.assert_eq("check error", message, "")
+            ronq.config.commands.CheckReport { path: "", config_count: 0u64 }
+        },
+    }
+}
+
+fn check_err() -> str needs { std.sys.Fs, std.test.Asserts } {
+    match ronq.config.commands.check() {
+        .Ok(_) => {
+            std.test.assert_eq("expected check error", "ok", "err")
+            ""
+        },
+        .Err(message) => message,
+    }
+}
+
+test "check reports config count for a valid file" {
+    provide { std.sys.MemFs } {
+        write_config("""
+            [configs.one]
+            fg = "echo one"
+
+            [configs.two]
+            bg = "echo bg"
+            fg = "echo two"
+        """)
+        let report = check_ok()
+        assert report.path == "ronq.toml"
+        assert report.config_count == 2u64
+    }
+}
+
+test "check reports missing config file" {
+    provide { std.sys.MemFs } {
+        assert check_err() == "ronq.toml not found"
+    }
+}
+
+test "check reports invalid config" {
+    provide { std.sys.MemFs } {
+        write_config("[configs.x]\nbg = \"true\"\n")
+        assert check_err() == "ronq.toml: config 'x' is missing required non-empty 'fg'"
+    }
+    provide { std.sys.MemFs } {
+        write_config("[configs.x]\nfg = \"true\"\nbad = 1\n")
+        assert check_err() == "ronq.toml:3: unsupported key 'bad' (allowed: bg, fg)"
+    }
+}
+
+test "run_check prints count on success and error on failure" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        write_config("[configs.one]\nfg = \"echo one\"\n")
+        assert ronq.config.commands.run_check() == 0u8
+        let out = try {
+            std.sys.Stdio.Capture.stdout_text()?
+        } catch {
+            std.Malformed { at: _ } => {
+                assert false
+                ""
+            },
+        }
+        assert out == "ronq.toml: 1 config valid\n"
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert ronq.config.commands.run_check() == 1u8
+        let err = try {
+            std.sys.Stdio.Capture.stderr_text()?
+        } catch {
+            std.Malformed { at: _ } => {
+                assert false
+                ""
+            },
+        }
+        assert err == "Error: ronq.toml not found\n"
+    }
+}

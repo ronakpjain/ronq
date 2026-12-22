@@ -120,6 +120,17 @@ multiple commands use `[bg:<config>#1]`, `[bg:<config>#2]`, and so on. With
 `bg_names`, output uses `[bg:<label>]` instead, such as `[bg:api]` and
 `[bg:web]` above.
 
+### Config files
+
+Validate `./ronq.toml` without running any configured commands:
+
+```sh
+./ronq --check
+```
+
+The command exits non-zero when `ronq.toml` is missing or invalid, and reports
+the number of valid configs on success.
+
 ## Install from a release
 
 Tagged releases (`v*`) publish prebuilt archives and a `SHA256SUMS` file:

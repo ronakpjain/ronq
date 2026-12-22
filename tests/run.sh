@@ -696,6 +696,58 @@ else
     cat "$TMP_ROOT/out" >&2
 fi
 
+# 11. --check validates a config without executing commands.
+CASE="$TMP_ROOT/check-valid"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.one]
+fg = "touch fg-ran"
+[configs.two]
+bg = "touch bg-ran"
+fg = "touch fg2-ran"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" --check
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--check valid exits 0" 0 "$?"
+assert_contains "--check reports config count" "$TMP_ROOT/out" "ronq.toml: 2 configs valid"
+if [ -e "$CASE/fg-ran" ] || [ -e "$CASE/bg-ran" ] || [ -e "$CASE/fg2-ran" ]; then
+    fail "--check executed configured commands"
+else
+    pass "--check does not execute configured commands"
+fi
+
+# 12. --check reports missing config.
+CASE="$TMP_ROOT/check-missing"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --check
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--check missing exits 1" 1 "$?"
+assert_contains "--check missing reports error" "$TMP_ROOT/err" "Error: ronq.toml not found"
+
+# 13. --check reports invalid config without executing commands.
+CASE="$TMP_ROOT/check-invalid"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.x]
+fg = "touch fg-ran"
+bad = 1
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" --check
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--check invalid exits 1" 1 "$?"
+assert_contains "--check invalid reports line" "$TMP_ROOT/err" "ronq.toml:3: unsupported key 'bad'"
+if [ -e "$CASE/fg-ran" ]; then
+    fail "--check invalid executed configured commands"
+else
+    pass "--check invalid does not execute configured commands"
+fi
+
 if [ "$FAILURES" -ne 0 ]; then
     printf '\n%d test(s) failed\n' "$FAILURES" >&2
     exit 1

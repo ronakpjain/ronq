@@ -1,0 +1,56 @@
+namespace ronq.config.commands
+
+/// Path to the per-directory configuration file.
+pub const CONFIG_PATH: str = "ronq.toml"
+
+/// Result of validating `ronq.toml`.
+pub struct CheckReport {
+    pub path: str,
+    pub config_count: u64,
+}
+
+/// Validate `ronq.toml` without executing any configured commands.
+pub fn check() -> Result<CheckReport, str> needs { std.sys.Fs } {
+    let path = CONFIG_PATH
+    let exists = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => return .Err("Failed to read $path"),
+    }
+    if !exists {
+        return .Err("$path not found")
+    }
+
+    let configs = match ronq.config.parser.load_configs_from_file(path) {
+        .Ok(configs) => configs,
+        .Err(message) => return .Err(message),
+    }
+    .Ok(CheckReport { path: path.clone(), config_count: configs.len() })
+}
+
+fn write_stdout(text: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        true
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => false,
+    }
+}
+
+/// Validate `ronq.toml`, printing a report and returning the process exit code.
+pub fn run_check() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    match check() {
+        .Ok(report) => {
+            let line = if report.config_count == 1u64 {
+                "${report.path}: 1 config valid\n"
+            } else {
+                "${report.path}: ${report.config_count} configs valid\n"
+            }
+            if write_stdout(line) { 0u8 } else { 1u8 }
+        },
+        .Err(message) => {
+            std.sys.Stdio.eprintln("Error: $message")
+            1u8
+        },
+    }
+}

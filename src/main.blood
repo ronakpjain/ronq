@@ -27,6 +27,7 @@ fn print_usage(argv0: str, to_stdout: bool) needs { std.sys.Stdio } {
     lines.push("Options (recognized before the first command):")
     lines.push("  --help       Print this help and exit 0")
     lines.push("  --list       Print sorted config names from ./ronq.toml")
+    lines.push("  --check      Validate ./ronq.toml without running commands")
     lines.push("  --dry-run    Preview resolved raw/fg/bg commands without running them")
     lines.push("  --strict     Raw mode: wait for all commands and exit 1 if any fails")
     lines.push("  --           Treat all remaining arguments as literal raw commands")
@@ -74,6 +75,9 @@ pub fn main() -> u8 needs {
     }
 
     let parsed = ronq.config.cli.parse_cli(args)
+    if args.len() == 2 && args[1] == "--check" {
+        return ronq.config.commands.run_check()
+    }
     if parsed.help {
         print_usage(argv0, true)
         return 0

@@ -1,0 +1,33 @@
+namespace ronq.core.color
+
+/// ANSI reset written after every colored prefix.
+pub const RESET: str = "\x1b[0m"
+
+/// ANSI colors cycled across raw commands.
+pub const COLORS: [str; 10] = [
+    "\x1b[32m",
+    "\x1b[36m",
+    "\x1b[33m",
+    "\x1b[35m",
+    "\x1b[34m",
+    "\x1b[91m",
+    "\x1b[92m",
+    "\x1b[93m",
+    "\x1b[94m",
+    "\x1b[95m",
+]
+
+/// Color for command `index`, wrapping around the palette.
+pub fn get(index: u64) -> str {
+    COLORS[index % COLORS.len()].clone()
+}
+
+/// Number of colors in the palette.
+pub fn count() -> u64 {
+    COLORS.len()
+}
+
+/// ANSI reset sequence.
+pub fn reset() -> str {
+    RESET
+}

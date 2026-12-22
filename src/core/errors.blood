@@ -1,0 +1,37 @@
+namespace ronq.core.errors
+
+/// Failures a raw command can report.
+@derive(Copy, Eq, Show)
+pub enum CommandError {
+    PipeCreationFailed,
+    ForkFailed,
+    ExecFailed,
+    OutputReadFailed,
+    OpenDevNullFailed,
+}
+
+/// Human-readable message for a command failure.
+pub fn message(error: CommandError) -> str {
+    match error {
+        .PipeCreationFailed => "Failed to create pipe",
+        .ForkFailed => "Failed to fork process",
+        .ExecFailed => "Failed to execute command",
+        .OutputReadFailed => "Failed to read command output",
+        .OpenDevNullFailed => "Failed to open /dev/null",
+    }
+}
+
+/// Map a platform I/O failure onto the closest command failure.
+pub fn from_io_kind(kind: std.sys.IoKind) -> CommandError {
+    match kind {
+        .BrokenPipe | .WouldBlock | .TimedOut | .UnexpectedEof => .OutputReadFailed,
+        .NotFound | .Denied | .Invalid => .ExecFailed,
+        .Exists | .NotDir | .IsDir | .NotEmpty => .OpenDevNullFailed,
+        .Other { code: _ } => .ForkFailed,
+    }
+}
+
+/// Human-readable message for a platform I/O failure.
+pub fn message_for_io(kind: std.sys.IoKind) -> str {
+    message(from_io_kind(kind))
+}

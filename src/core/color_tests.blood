@@ -1,0 +1,43 @@
+namespace ronq.core.color_tests
+
+test "reset is the standard ANSI reset" {
+    assert ronq.core.color.reset() == "\x1b[0m"
+}
+
+test "palette has ten distinct colors" {
+    assert ronq.core.color.count() == 10u64
+    let seen = std.Set.new<str>()
+    for i in 0..ronq.core.color.count() {
+        let color = ronq.core.color.get(i)
+        assert color.starts_with("\x1b[")
+        assert color.ends_with("m")
+        assert color != ronq.core.color.reset()
+        assert seen.insert(move color)
+    }
+    assert seen.len() == 10u64
+}
+
+test "first and last palette entries are green and bright magenta" {
+    assert ronq.core.color.get(0u64) == "\x1b[32m"
+    assert ronq.core.color.get(4u64) == "\x1b[34m"
+    assert ronq.core.color.get(5u64) == "\x1b[91m"
+    assert ronq.core.color.get(9u64) == "\x1b[95m"
+}
+
+test "palette wraps deterministically" {
+    for i in 0..40u64 {
+        assert ronq.core.color.get(i) == ronq.core.color.get(i % 10u64)
+    }
+    assert ronq.core.color.get(10u64) == ronq.core.color.get(0u64)
+    assert ronq.core.color.get(25u64) == ronq.core.color.get(5u64)
+}
+
+test "every palette color matches its ANSI code" {
+    let expected = [32u64, 36u64, 33u64, 35u64, 34u64, 91u64, 92u64, 93u64, 94u64, 95u64]
+    for i in 0..expected.len() {
+        let want = "\x1b["
+        want.push_u64(expected[i])
+        want.push("m")
+        assert ronq.core.color.get(i) == want
+    }
+}

@@ -1,0 +1,44 @@
+namespace ronq.core.errors_tests
+
+test "command errors format like the original messages" {
+    assert ronq.core.errors.message(.PipeCreationFailed) == "Failed to create pipe"
+    assert ronq.core.errors.message(.ForkFailed) == "Failed to fork process"
+    assert ronq.core.errors.message(.ExecFailed) == "Failed to execute command"
+    assert ronq.core.errors.message(.OutputReadFailed) == "Failed to read command output"
+    assert ronq.core.errors.message(.OpenDevNullFailed) == "Failed to open /dev/null"
+}
+
+test "I/O kinds map to command errors" {
+    assert ronq.core.errors.from_io_kind(.NotFound) == .ExecFailed
+    assert ronq.core.errors.from_io_kind(.Denied) == .ExecFailed
+    assert ronq.core.errors.from_io_kind(.Invalid) == .ExecFailed
+    assert ronq.core.errors.from_io_kind(.BrokenPipe) == .OutputReadFailed
+    assert ronq.core.errors.from_io_kind(.WouldBlock) == .OutputReadFailed
+    assert ronq.core.errors.from_io_kind(.TimedOut) == .OutputReadFailed
+    assert ronq.core.errors.from_io_kind(.UnexpectedEof) == .OutputReadFailed
+    assert ronq.core.errors.from_io_kind(.Exists) == .OpenDevNullFailed
+    assert ronq.core.errors.from_io_kind(.NotDir) == .OpenDevNullFailed
+    assert ronq.core.errors.from_io_kind(.IsDir) == .OpenDevNullFailed
+    assert ronq.core.errors.from_io_kind(.NotEmpty) == .OpenDevNullFailed
+    assert ronq.core.errors.from_io_kind(.Other { code: 5 }) == .ForkFailed
+}
+
+test "message_for_io mirrors message" {
+    let kinds: Vec<std.sys.IoKind> = [
+        .NotFound,
+        .Denied,
+        .Exists,
+        .NotDir,
+        .IsDir,
+        .Invalid,
+        .Other { code: 9 },
+        .NotEmpty,
+        .TimedOut,
+        .BrokenPipe,
+        .UnexpectedEof,
+        .WouldBlock,
+    ]
+    for kind in kinds {
+        assert ronq.core.errors.message_for_io(kind) == ronq.core.errors.message(ronq.core.errors.from_io_kind(kind))
+    }
+}

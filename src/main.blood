@@ -1,0 +1,7 @@
+namespace ronq
+
+/// Temporary scaffold while the rewrite lands module by module.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("ronq: rewrite in progress")
+    0
+}

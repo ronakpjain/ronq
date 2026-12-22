@@ -1,0 +1,29 @@
+namespace ronq.split.runner_tests
+
+test "status_text formats exit codes and signals for finished panes" {
+    assert ronq.split.runner.status_text(.None) == ""
+    assert ronq.split.runner.status_text(.Some(pty.ExitStatus.Exited(0u32))) == "exit 0"
+    assert ronq.split.runner.status_text(.Some(pty.ExitStatus.Exited(7u32))) == "exit 7"
+    assert ronq.split.runner.status_text(.Some(pty.ExitStatus.Signaled(9u32))) == "signal 9"
+    assert ronq.split.runner.status_text(.Some(pty.ExitStatus.Unknown)) == "ended"
+}
+
+test "exit_code is zero only when both panes succeed and otherwise reports a failure" {
+    let ok = pty.ExitStatus.Exited(0u32)
+    let fail7 = pty.ExitStatus.Exited(7u32)
+    let fail2 = pty.ExitStatus.Exited(2u32)
+    let killed = pty.ExitStatus.Signaled(9u32)
+    let unknown = pty.ExitStatus.Unknown
+    assert ronq.split.runner.exit_code(ok, ok) == 0u8
+    assert ronq.split.runner.exit_code(fail7, ok) == 7u8
+    assert ronq.split.runner.exit_code(ok, fail2) == 2u8
+    assert ronq.split.runner.exit_code(fail7, fail2) == 7u8
+    assert ronq.split.runner.exit_code(ok, killed) == 137u8
+    assert ronq.split.runner.exit_code(unknown, ok) == 1u8
+    assert ronq.split.runner.exit_code(ok, pty.ExitStatus.Exited(300u32)) == 255u8
+    assert ronq.split.runner.exit_code(ok, pty.ExitStatus.Signaled(200u32)) == 143u8
+}
+
+test "split flag constant matches the CLI flag" {
+    assert ronq.split.runner.SPLIT_FLAG == "--split"
+}

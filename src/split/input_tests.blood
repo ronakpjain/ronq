@@ -79,8 +79,6 @@ test "mouse events identify panes and encode only for tracking children" {
     let l = ronq.split.layout.compute(80u64, 24u64)
     let press = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0u8, col: 55u32, row: 5u32, mods: 0u8 }
     assert ronq.split.input.is_left_press(press)
-    assert ronq.split.input.event_col(press) == .Some(55u64)
-    assert ronq.split.input.event_row(press) == .Some(5u64)
     let hit = ronq.split.layout.pane_at_cell(l, 55u64, 5u64)
     assert hit == .Some(1u8)
     let local_col = 55u64 - ronq.split.layout.pane_col(l, 1u8)

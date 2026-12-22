@@ -1,0 +1,504 @@
+namespace ronq.split.runner
+
+pub const SPLIT_FLAG: str = "--split"
+const POLL_NS: u64 = 5_000_000u64
+const MAX_READS_PER_POLL: u64 = 8u64
+const READ_CHUNK: u64 = 8192u64
+
+struct PaneState {
+    label: str,
+    term: vt.Terminal,
+    snap: vt.Snapshot,
+    alive: bool,
+    eof: bool,
+    status: Option<pty.ExitStatus>,
+    rows: u64,
+    cols: u64,
+}
+
+fn PaneState.new(label: str) -> PaneState {
+    PaneState {
+        label: label.clone(),
+        term: vt.Terminal.new(24u64, 80u64),
+        snap: vt.Snapshot.empty(),
+        alive: true,
+        eof: false,
+        status: .None,
+        rows: 24u64,
+        cols: 80u64,
+    }
+}
+
+@derive(Copy)
+struct EventOutcome {
+    dirty: bool,
+    focus: u8,
+}
+
+/// Human-readable status suffix shown after a finished pane's tab label.
+pub fn status_text(status: Option<pty.ExitStatus>) -> str {
+    match status {
+        .None => "",
+        .Some(.Exited(code)) => {
+            let text = "exit "
+            std.text.push_u64(mut text, code.to_u64())
+            text
+        },
+        .Some(.Signaled(signal)) => {
+            let text = "signal "
+            std.text.push_u64(mut text, signal.to_u64())
+            text
+        },
+        .Some(.Unknown) => "ended",
+    }
+}
+
+/// Split-mode exit code: 0 when both panes exited 0, otherwise the first
+/// non-zero exit code (or 128 + signal) of the panes that did not succeed.
+pub fn exit_code(status0: pty.ExitStatus, status1: pty.ExitStatus) -> u8 {
+    if status0.is_success() && status1.is_success() {
+        return 0u8
+    }
+    let first = pane_exit(status0)
+    if first != 0u8 {
+        return first
+    }
+    pane_exit(status1)
+}
+
+priv fn pane_exit(status: pty.ExitStatus) -> u8 {
+    match status {
+        .Exited(code) => {
+            if code == 0u32 {
+                0u8
+            } else if code > 255u32 {
+                255u8
+            } else {
+                code.to_u8()
+            }
+        },
+        .Signaled(signal) => {
+            if signal >= 127u32 {
+                143u8
+            } else {
+                (128u32 + signal).to_u8()
+            }
+        },
+        .Unknown => 1u8,
+    }
+}
+
+fn close_watcher_quiet(move watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    try {
+        std.sys.Signals.close(move watcher)?
+        true
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => false,
+    }
+}
+
+fn write_pane(mut p: pty.Pty, bytes: [u8]) needs { pty.PtySys, std.os.Libc } {
+    if bytes.len == 0u64 {
+        return
+    }
+    let _ = try {
+        pty.Pty.write_all(mut p, bytes)?
+        true
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => false,
+    }
+}
+
+fn sync_layout(mut panes: Vec<PaneState>, mut ptys: Vec<pty.Pty>, layout: ronq.split.layout.Layout) needs { pty.PtySys, std.os.Libc } {
+    let rows: u64 = ronq.split.layout.pane_term_rows(layout)
+    let cols0: u64 = ronq.split.layout.pane_term_cols(layout, 0u8)
+    let cols1: u64 = ronq.split.layout.pane_term_cols(layout, 1u8)
+    let targets: [u64; 2] = [cols0, cols1]
+    for i in 0u64..2u64 {
+        let want_cols: u64 = targets[i]
+        if panes[i].rows != rows || panes[i].cols != want_cols {
+            panes[i].rows = rows
+            panes[i].cols = want_cols
+            vt.Terminal.resize(mut panes[i].term, rows, want_cols)
+            let ws = pty.WinSize.new(rows.to_u16(), want_cols.to_u16())
+            let _ = try {
+                pty.Pty.resize(ptys[i], ws)?
+                true
+            } catch {
+                std.sys.IoError { kind: _, path: _ } => false,
+            }
+        }
+    }
+}
+
+fn refresh_snap(mut pane: PaneState) {
+    vt.build_snapshot_into(pane.term, mut pane.snap)
+}
+
+priv fn drain_pane(mut pane: PaneState, mut p: pty.Pty, mut scratch: std.bytes.Bytes) -> bool needs { pty.PtySys, std.os.Libc } {
+    let dirty: bool = false
+    let events = Vec.new<vt.Event>()
+    if !pane.eof {
+        loop (reads: u64 = 0u64) {
+            if reads >= MAX_READS_PER_POLL {
+                break
+            }
+            scratch.clear()
+            let got: Option<u64> = try {
+                let n: u64 = p.read_within(mut scratch, std.time.nanos(0u64))?
+                Option<u64>.Some(n)
+            } catch {
+                std.sys.IoError { kind: .TimedOut, path: _ } => Option<u64>.None,
+                std.sys.IoError { kind: _, path: _ } => Option<u64>.Some(0u64),
+            }
+            match got {
+                .None => break,
+                .Some(0u64) => {
+                    pane.eof = true
+                    dirty = true
+                    break
+                },
+                .Some(n) => {
+                    let data: [u8] = scratch.view_of()
+                    pane.term.feed(data)
+                    pane.term.drain_events(mut events)
+                    for reply_ev in events {
+                        match reply_ev {
+                            vt.Event.Reply(bytes) => {
+                                let _ = try {
+                                    p.write_all(bytes.view_of())?
+                                    true
+                                } catch {
+                                    std.sys.IoError { kind: _, path: _ } => false,
+                                }
+                            },
+                            _ => (),
+                        }
+                    }
+                    dirty = true
+                    if n == 0u64 {
+                        break
+                    }
+                    continue(reads + 1u64)
+                },
+            }
+        }
+    }
+    if pane.alive {
+        match p.try_wait() {
+            .Some(status) => {
+                pane.alive = false
+                pane.status = .Some(status)
+                dirty = true
+            },
+            .None => (),
+        }
+    }
+    dirty
+}
+
+priv fn handle_event(
+    ev: terminal.Event,
+    outer: terminal.Screen,
+    panes: Vec<PaneState>,
+    mut ptys: Vec<pty.Pty>,
+    focus_in: u8,
+    layout: ronq.split.layout.Layout,
+) -> EventOutcome needs { pty.PtySys, std.os.Libc } {
+    let dirty: bool = false
+    let focus: u8 = focus_in
+    match ev {
+        terminal.Event.Key { .. } => {
+            if ronq.split.input.is_switch_key(ev) {
+                focus = ronq.split.layout.other(focus)
+                dirty = true
+            } else if panes[focus].alive {
+                match ronq.split.input.encode_key(panes[focus].term, ev) {
+                    .Some(bytes) => write_pane(mut ptys[focus], bytes.view_of()),
+                    .None => (),
+                }
+            }
+        },
+        terminal.Event.Paste { span } => {
+            if panes[focus].alive {
+                let text: str = std.text.from_utf8_lossy(outer.rx.view_span(span))
+                let bytes: std.bytes.Bytes = ronq.split.input.encode_paste(panes[focus].term, text)
+                write_pane(mut ptys[focus], bytes.view_of())
+            }
+        },
+        terminal.Event.Focus { gained } => {
+            if panes[focus].alive {
+                let bytes: std.bytes.Bytes = vt.Terminal.encode_focus(panes[focus].term, gained)
+                write_pane(mut ptys[focus], bytes.view_of())
+            }
+        },
+        terminal.Event.Mouse { col, row, .. } => {
+            if ronq.split.input.is_left_press(ev) {
+                match ronq.split.layout.pane_at_cell(layout, col.to_u64(), row.to_u64()) {
+                    .Some(target) => if target != focus {
+                        focus = target
+                        dirty = true
+                    },
+                    .None => (),
+                }
+            }
+            let leaving: bool = match ev {
+                terminal.Event.Mouse { kind, .. } => kind == terminal.MOUSE_LEAVE,
+                _ => false,
+            }
+            let inside_content: bool = row.to_u64() >= layout.header_rows
+                && ronq.split.layout.pane_at_cell(layout, col.to_u64(), row.to_u64()) == .Some(focus)
+            if inside_content && !leaving && panes[focus].alive {
+                let local_col: u64 = col.to_u64() - ronq.split.layout.pane_col(layout, focus)
+                let local_row: u64 = row.to_u64() - layout.header_rows
+                match ronq.split.input.mouse_event(ev, local_col, local_row) {
+                    .Some(mev) => {
+                        match ronq.split.input.encode_mouse(panes[focus].term, mev) {
+                            .Some(bytes) => write_pane(mut ptys[focus], bytes.view_of()),
+                            .None => (),
+                        }
+                    },
+                    .None => (),
+                }
+            }
+        },
+        terminal.Event.Resize { .. } => dirty = true,
+        _ => (),
+    }
+    EventOutcome { dirty, focus }
+}
+
+fn run_session(command0: str, command1: str) -> Result<u8, str> needs {
+    pty.PtySys,
+    terminal.HostSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+    std.sys.Signals,
+} {
+    let host = terminal.Host.open_options(terminal.HostOptions { mouse: true, kitty: false, probes: false, inline: 0u16 })
+    defer { let _ = terminal.Host.close(move host) }
+    if !terminal.Host.is_tty(host) {
+        return .Err("split mode requires a terminal (TTY)")
+    }
+
+    let watcher = try {
+        std.sys.Signals.open([.Int, .Term])?
+    } catch {
+        std.sys.IoError { kind, path: _ } => {
+            let message = "failed to install signal handlers: "
+            message.push(std.sys.IoKind.message(kind))
+            return .Err(message)
+        },
+    }
+    defer { let _ = close_watcher_quiet(move watcher) }
+
+    let ws = terminal.Host.size(host)
+    let cols: u64 = if ws.ws_col == 0u16 { 80u64 } else { ws.ws_col.to_u64() }
+    let rows: u64 = if ws.ws_row == 0u16 { 24u64 } else { ws.ws_row.to_u64() }
+    let layout: ronq.split.layout.Layout = ronq.split.layout.compute(cols, rows)
+    let look = terminal.Look { theme: .Dark, depth: terminal.ColorDepth.Truecolor }
+    let outer = terminal.Screen.new(look, cols.to_u16(), rows.to_u16())
+
+    let panes = Vec.new<PaneState>()
+    panes.push(PaneState.new(command0))
+    panes.push(PaneState.new(command1))
+
+    let ptys = std.Vec.new_linear<pty.Pty>()
+    defer {
+        ptys.drain_with { move p => {
+            let _ = pty.Pty.kill_and_close(move p)
+        } }
+    }
+
+    let spawn_rows: u16 = ronq.split.layout.pane_term_rows(layout).to_u16()
+    let spawn_cols0: u16 = ronq.split.layout.pane_term_cols(layout, 0u8).to_u16()
+    let spawn_cols1: u16 = ronq.split.layout.pane_term_cols(layout, 1u8).to_u16()
+    let opts0 = pty.SpawnOptions.new(pty.WinSize.new(spawn_rows, spawn_cols0))
+    let p0 = try {
+        pty.Pty.spawn("/bin/sh", ["-c", command0.clone()], opts0)?
+    } catch {
+        std.sys.IoError { kind, path: _ } => {
+            let message = "failed to start pane 1: "
+            message.push(std.sys.IoKind.message(kind))
+            return .Err(message)
+        },
+    }
+    ptys.push_linear(move p0)
+
+    let opts1 = pty.SpawnOptions.new(pty.WinSize.new(spawn_rows, spawn_cols1))
+    let p1 = try {
+        pty.Pty.spawn("/bin/sh", ["-c", command1.clone()], opts1)?
+    } catch {
+        std.sys.IoError { kind, path: _ } => {
+            let message = "failed to start pane 2: "
+            message.push(std.sys.IoKind.message(kind))
+            return .Err(message)
+        },
+    }
+    ptys.push_linear(move p1)
+
+    sync_layout(mut panes, mut ptys, layout)
+
+    let focus: u8 = 0u8
+    let rev: u64 = 0u64
+    let dirty: bool = true
+    let done: bool = false
+    let input_buf: [u8; 4096] = [0u8; 4096]
+    let scratch = std.bytes.Bytes.with_capacity(READ_CHUNK)
+    let dead_ns: u64 = 0u64
+
+    while !done {
+        let was_alive0: bool = panes[0].alive
+        let was_alive1: bool = panes[1].alive
+        for i in 0u64..2u64 {
+            if drain_pane(mut panes[i], mut ptys[i], mut scratch) {
+                dirty = true
+            }
+        }
+
+        // Move focus to the surviving pane when the focused pane finishes.
+        if was_alive0 && !panes[0].alive && focus == 0u8 && panes[1].alive {
+            focus = 1u8
+            dirty = true
+        } else if was_alive1 && !panes[1].alive && focus == 1u8 && panes[0].alive {
+            focus = 0u8
+            dirty = true
+        }
+
+        if dirty {
+            for i in 0u64..2u64 {
+                refresh_snap(mut panes[i])
+            }
+            ronq.split.render.draw_frame(
+                mut outer,
+                layout,
+                focus,
+                panes[0].label,
+                status_text(panes[0].status),
+                panes[0].snap,
+                panes[1].label,
+                status_text(panes[1].status),
+                panes[1].snap,
+            )
+            rev += 1u64
+            let n: u64 = outer.present(rev)
+            if !terminal.Host.show(mut host, mut outer, n) {
+                return .Err("terminal output failed")
+            }
+        } else if !terminal.Host.show(mut host, mut outer, 0u64) {
+            return .Err("terminal output failed")
+        }
+
+        let both_dead: bool = panes[0].status is .Some(_) && panes[1].status is .Some(_)
+        if both_dead && dead_ns == 0u64 {
+            dead_ns = std.perf.now_ns()
+        }
+        let dead_for: u64 = if dead_ns == 0u64 { 0u64 } else { std.perf.now_ns() - dead_ns }
+        if both_dead && ((panes[0].eof && panes[1].eof) || dead_for >= 150_000_000u64) {
+            break
+        }
+
+        let now: u64 = std.perf.now_ns()
+        let cap: u64 = std.num.min<u64>(std.u64.MAX - now, POLL_NS) + now
+        let deadline: u64 = outer.wait_deadline(cap)
+        let nread: i64 = terminal.Host.read(mut host, deadline, mut input_buf)
+        if nread < 0i64 {
+            return .Err("terminal input closed")
+        }
+        if nread > 0i64 {
+            let input: [u8] = input_buf[0u64..nread.to_u64()]
+            if terminal.Host.last_read_was_report(host) {
+                outer.keys_from_host(host)
+            } else {
+                outer.keys_from_start()
+            }
+            loop {
+                let ev: terminal.Event = outer.read_event(input)
+                if ev is terminal.Event.None {
+                    break
+                }
+                let outcome = handle_event(ev, outer, panes, mut ptys, focus, layout)
+                if outcome.dirty {
+                    dirty = true
+                }
+                focus = outcome.focus
+                if layout.cols != outer.cols.to_u64() || layout.rows != outer.rows.to_u64() {
+                    layout = ronq.split.layout.compute(outer.cols.to_u64(), outer.rows.to_u64())
+                    sync_layout(mut panes, mut ptys, layout)
+                    dirty = true
+                }
+            }
+        } else {
+            loop {
+                let ev: terminal.Event = outer.read_event_at(b"", std.perf.now_ns())
+                if ev is terminal.Event.None {
+                    break
+                }
+                let outcome = handle_event(ev, outer, panes, mut ptys, focus, layout)
+                if outcome.dirty {
+                    dirty = true
+                }
+                focus = outcome.focus
+                if layout.cols != outer.cols.to_u64() || layout.rows != outer.rows.to_u64() {
+                    layout = ronq.split.layout.compute(outer.cols.to_u64(), outer.rows.to_u64())
+                    sync_layout(mut panes, mut ptys, layout)
+                    dirty = true
+                }
+            }
+        }
+
+        let signal: Option<std.sys.Signal> = .None
+        loop {
+            let next: Option<std.sys.Signal> = try {
+                std.sys.Signals.try_recv(watcher)?
+            } catch {
+                std.sys.IoError { kind: _, path: _ } => .None,
+            }
+            if next is .Some(sig) {
+                signal = .Some(sig)
+            } else {
+                break
+            }
+        }
+        if signal is .Some(sig) {
+            for i in 0u64..2u64 {
+                let _ = try {
+                    pty.Pty.signal(mut ptys[i], pty.Signal.Terminate)?
+                    true
+                } catch {
+                    std.sys.IoError { kind: _, path: _ } => false,
+                }
+            }
+            let code: u8 = (128i32 + std.sys.Signal.number(sig)).to_u8()
+            return .Ok(code)
+        }
+    }
+
+    let status0: pty.ExitStatus = panes[0].status ?? .Unknown
+    let status1: pty.ExitStatus = panes[1].status ?? .Unknown
+    .Ok(exit_code(status0, status1))
+}
+
+/// Entry point for `ronq --split <command1> <command2>`.
+///
+/// `args` are the user arguments after argv0: `["--split", command1, command2]`.
+pub fn run(args: [str]) -> u8 needs {
+    pty.PtySys,
+    terminal.HostSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+    std.sys.Signals,
+    std.sys.Stdio,
+} {
+    if args.len() != 3u64 || args[0] != SPLIT_FLAG {
+        std.sys.Stdio.eprintln("Error: usage: ronq --split '<command1>' '<command2>'")
+        return 1u8
+    }
+    match run_session(args[1], args[2]) {
+        .Ok(code) => code,
+        .Err(message) => {
+            std.sys.Stdio.eprintln("Error: $message")
+            1u8
+        },
+    }
+}

@@ -28,22 +28,6 @@ pub fn is_left_press(ev: terminal.Event) -> bool {
     }
 }
 
-/// Column under a mouse event, or `None` for non-mouse events.
-pub fn event_col(ev: terminal.Event) -> Option<u64> {
-    match ev {
-        terminal.Event.Mouse { col, .. } => .Some(col.to_u64()),
-        _ => .None,
-    }
-}
-
-/// Row under a mouse event, or `None` for non-mouse events.
-pub fn event_row(ev: terminal.Event) -> Option<u64> {
-    match ev {
-        terminal.Event.Mouse { row, .. } => .Some(row.to_u64()),
-        _ => .None,
-    }
-}
-
 priv fn key_action(kind: u8) -> vt.KeyAction {
     if kind == terminal.KEY_RELEASE {
         .Release

@@ -1,0 +1,124 @@
+namespace ronq.split.render_tests
+
+priv fn row_text(g: terminal.Grid, row: u64) -> str {
+    let out: str = ""
+    for col in 0u64..g.cols {
+        out.push(terminal.cell_text(g, col, row))
+    }
+    out
+}
+
+priv fn new_outer(cols: u16, rows: u16) -> terminal.Screen {
+    terminal.Screen.new(terminal.Look { theme: .Dark, depth: terminal.ColorDepth.Truecolor }, cols, rows)
+}
+
+test "frame draws both live panes side by side with focused tab marker" {
+    let left = vt.Terminal.new(5u64, 10u64)
+    let right = vt.Terminal.new(5u64, 10u64)
+    left.feed_str("left-live")
+    right.feed_str("right-live")
+    let s0: vt.Snapshot = vt.Snapshot.empty()
+    let s1: vt.Snapshot = vt.Snapshot.empty()
+    vt.build_snapshot_into(left, mut s0)
+    vt.build_snapshot_into(right, mut s1)
+    let layout = ronq.split.layout.compute(25u64, 6u64)
+    let outer: terminal.Screen = new_outer(25u16, 6u16)
+    ronq.split.render.draw_frame(mut outer, layout, 0u8, "cmd-one", "", s0, "cmd-two", "", s1)
+    let header: str = row_text(outer.grid, 0u64)
+    assert header.contains("[1*] cmd-one")
+    assert header.contains("[2] cmd-two")
+    let row0: str = row_text(outer.grid, 1u64)
+    assert row0.contains("left-live")
+    assert row0.contains("│")
+    assert row0.contains("right-live")
+    // Pane content starts at its own column, not merged across the divider.
+    let left_end: u64 = layout.left_cols
+    assert terminal.cell_text(outer.grid, left_end, 1u64) == "│"
+    let right_first: u64 = layout.right_col
+    assert terminal.cell_text(outer.grid, right_first, 1u64) == "r"
+}
+
+test "focus switches the star marker, active style, and cursor placement" {
+    let left = vt.Terminal.new(4u64, 8u64)
+    let right = vt.Terminal.new(4u64, 8u64)
+    left.feed_str("L")
+    right.feed_str("R")
+    let s0: vt.Snapshot = vt.Snapshot.empty()
+    let s1: vt.Snapshot = vt.Snapshot.empty()
+    vt.build_snapshot_into(left, mut s0)
+    vt.build_snapshot_into(right, mut s1)
+    let layout = ronq.split.layout.compute(20u64, 5u64)
+    let outer: terminal.Screen = new_outer(20u16, 5u16)
+    ronq.split.render.draw_frame(mut outer, layout, 0u8, "a", "", s0, "b", "", s1)
+    assert outer.grid.cursor_visible
+    assert outer.grid.cursor_row == layout.header_rows && outer.grid.cursor_col == 1u64
+    assert terminal.cell_style(outer.grid, 0u64, 0u64).bg == terminal.Color.Rgb { r: 38u8, g: 79u8, b: 120u8 }
+    ronq.split.render.draw_frame(mut outer, layout, 1u8, "a", "", s0, "b", "", s1)
+    let header: str = row_text(outer.grid, 0u64)
+    assert header.contains("[1] a") && header.contains("[2*] b")
+    assert outer.grid.cursor_col == layout.right_col + 1u64
+    assert terminal.cell_style(outer.grid, layout.right_col, 0u64).bg == terminal.Color.Rgb { r: 38u8, g: 79u8, b: 120u8 }
+}
+
+test "status suffixes and ANSI/control labels stay within their pane tabs" {
+    let left = vt.Terminal.new(3u64, 6u64)
+    let right = vt.Terminal.new(3u64, 6u64)
+    let s0: vt.Snapshot = vt.Snapshot.empty()
+    let s1: vt.Snapshot = vt.Snapshot.empty()
+    vt.build_snapshot_into(left, mut s0)
+    vt.build_snapshot_into(right, mut s1)
+    let layout = ronq.split.layout.compute(64u64, 4u64)
+    let outer: terminal.Screen = new_outer(64u16, 4u16)
+    ronq.split.render.draw_frame(mut outer, layout, 0u8, "echo ok\n\x1b[31mred", "exit 0", s0, "sleep 9", "signal 9", s1)
+    let row: str = row_text(outer.grid, 0u64)
+    assert row.contains("[1*] echo ok red [exit 0]")
+    assert row.contains("[2] sleep 9 [signal 9]")
+    assert !row.contains("\u{1b}")
+}
+
+test "exit status hides cursor and pane styles map VT colors and attributes" {
+    let t = vt.Terminal.new(3u64, 8u64)
+    t.feed_str("\x1b[31;1;4mX\x1b[0m\x1b[44;38;2;1;2;3mY\x1b[0m")
+    let snap: vt.Snapshot = vt.Snapshot.empty()
+    vt.build_snapshot_into(t, mut snap)
+    let layout = ronq.split.layout.compute(64u64, 4u64)
+    let outer: terminal.Screen = new_outer(64u16, 4u16)
+    ronq.split.render.draw_frame(mut outer, layout, 1u8, "one", "exit 7", snap, "two", "", vt.Snapshot.empty())
+    assert !outer.grid.cursor_visible
+    assert terminal.cell_text(outer.grid, 0u64, layout.header_rows) == "X"
+    let sx: terminal.Style = terminal.cell_style(outer.grid, 0u64, layout.header_rows)
+    assert sx.fg == terminal.Color.Ansi { idx: 1u8 }
+    assert (sx.attr.bits & terminal.ATTR_BOLD.bits) != 0u16
+    assert (sx.attr.bits & terminal.ATTR_UNDERLINE.bits) != 0u16
+    assert terminal.cell_text(outer.grid, 1u64, layout.header_rows) == "Y"
+    let sy: terminal.Style = terminal.cell_style(outer.grid, 1u64, layout.header_rows)
+    assert sy.fg == terminal.Color.Rgb { r: 1u8, g: 2u8, b: 3u8 }
+    assert sy.bg == terminal.Color.Ansi { idx: 4u8 }
+    let header: str = row_text(outer.grid, 0u64)
+    assert header.contains("[1] one [exit 7]") && header.contains("[2*] two")
+}
+
+test "style preserves reverse, strike, underline variants, and indexed palette" {
+    let a = vt.Style {
+        fg: vt.PackedColor.indexed(200u8),
+        bg: vt.PackedColor.rgb(10u8, 20u8, 30u8),
+        attrs: vt.ATTR_REVERSE | vt.ATTR_STRIKE | vt.ATTR_DIM | vt.ATTR_ITALIC,
+        underline: .Curly,
+        ..vt.Style.default()
+    }
+    let mapped = ronq.split.render.style(a)
+    assert mapped.fg == terminal.Color.Palette { idx: 200u8 }
+    assert mapped.bg == terminal.Color.Rgb { r: 10u8, g: 20u8, b: 30u8 }
+    assert (mapped.attr.bits & terminal.ATTR_REVERSE.bits) != 0u16
+    assert (mapped.attr.bits & terminal.ATTR_STRIKE.bits) != 0u16
+    assert (mapped.attr.bits & terminal.ATTR_DIM.bits) != 0u16
+    assert (mapped.attr.bits & terminal.ATTR_ITALIC.bits) != 0u16
+    assert (mapped.attr.bits & terminal.ATTR_UNDERLINE.bits) != 0u16
+}
+
+test "tab_text marks focus explicitly and sanitizes labels" {
+    assert ronq.split.render.tab_text(0u8, true, "echo hi", "") == "[1*] echo hi"
+    assert ronq.split.render.tab_text(1u8, false, "sleep 5", "exit 0") == "[2] sleep 5 [exit 0]"
+    assert ronq.split.render.tab_text(0u8, false, "a\x1b[31mb", "") == "[1] ab"
+    assert ronq.split.render.sanitize_label("plain") == "plain"
+}

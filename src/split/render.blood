@@ -1,0 +1,223 @@
+namespace ronq.split.render
+
+/// Colour of the focused pane's header tab.
+pub fn active_tab_style() -> terminal.Style {
+    terminal.Style {
+        fg: terminal.Color.Rgb { r: 255u8, g: 255u8, b: 255u8 },
+        bg: terminal.Color.Rgb { r: 38u8, g: 79u8, b: 120u8 },
+        attr: terminal.Attr { bits: terminal.ATTR_BOLD.bits },
+    }
+}
+
+/// Colour of an unfocused pane's header tab.
+pub fn inactive_tab_style() -> terminal.Style {
+    terminal.Style {
+        fg: terminal.Color.Rgb { r: 170u8, g: 170u8, b: 170u8 },
+        bg: terminal.Color.Rgb { r: 30u8, g: 30u8, b: 40u8 },
+        attr: terminal.ATTR_NONE,
+    }
+}
+
+/// Header row background behind the tabs.
+pub fn header_style() -> terminal.Style {
+    terminal.Style {
+        fg: terminal.Color.Default,
+        bg: terminal.Color.Rgb { r: 20u8, g: 20u8, b: 28u8 },
+        attr: terminal.ATTR_NONE,
+    }
+}
+
+/// Style for the vertical divider between panes.
+pub fn divider_style() -> terminal.Style {
+    terminal.Style {
+        fg: terminal.Color.Rgb { r: 90u8, g: 90u8, b: 100u8 },
+        bg: terminal.Color.Default,
+        attr: terminal.ATTR_NONE,
+    }
+}
+
+/// Convert a VT color to the outer terminal cell vocabulary.
+pub fn color(c: vt.Color) -> terminal.Color {
+    match c {
+        vt.Color.Default => terminal.Color.Default,
+        vt.Color.Indexed(idx) => if idx < 16u8 {
+            terminal.Color.Ansi { idx }
+        } else {
+            terminal.Color.Palette { idx }
+        },
+        vt.Color.Rgb { r, g, b } => terminal.Color.Rgb { r, g, b },
+    }
+}
+
+/// Convert a VT cell style to the outer terminal cell style, dropping attributes
+/// the outer renderer cannot represent (blink, hidden, overline).
+pub fn style(s: vt.Style) -> terminal.Style {
+    let bits: u16 = 0u16
+    if s.has_attr(vt.ATTR_BOLD) {
+        bits = bits | terminal.ATTR_BOLD.bits
+    }
+    if s.has_attr(vt.ATTR_DIM) {
+        bits = bits | terminal.ATTR_DIM.bits
+    }
+    if s.has_attr(vt.ATTR_ITALIC) {
+        bits = bits | terminal.ATTR_ITALIC.bits
+    }
+    if s.has_attr(vt.ATTR_REVERSE) {
+        bits = bits | terminal.ATTR_REVERSE.bits
+    }
+    if s.has_attr(vt.ATTR_STRIKE) {
+        bits = bits | terminal.ATTR_STRIKE.bits
+    }
+    if s.underline is vt.Underline.None {
+        if s.has_attr(vt.ATTR_UNDERCURL) {
+            bits = bits | terminal.ATTR_UNDERCURL.bits
+        }
+        if s.has_attr(vt.ATTR_UNDERLINE) {
+            bits = bits | terminal.ATTR_UNDERLINE.bits
+        }
+    } else {
+        bits = bits | terminal.ATTR_UNDERLINE.bits
+    }
+    terminal.Style {
+        fg: color(s.fg()),
+        bg: color(s.bg()),
+        attr: terminal.Attr { bits },
+    }
+}
+
+/// Escape untrusted command label text for a single header row.
+pub fn sanitize_label(label: str) -> str {
+    if !terminal.has_term_hazard(label) {
+        return label.clone()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(label.len + 8u64)
+    terminal.push_sanitized(mut out, label, false)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Build one tab label: `[N*] command [status]` when focused, `[N] command [status]` otherwise.
+pub fn tab_text(index: u8, focused: bool, label: str, status: str) -> str {
+    let out: str = if focused {
+        let s = "["
+        std.text.push_u64(mut s, index.to_u64() + 1u64)
+        s.push("*] ")
+        s
+    } else {
+        let s = "["
+        std.text.push_u64(mut s, index.to_u64() + 1u64)
+        s.push("] ")
+        s
+    }
+    out.push(sanitize_label(label))
+    if status.len > 0u64 {
+        out.push(" [")
+        out.push(status)
+        out.push("]")
+    }
+    out
+}
+
+priv fn draw_tabs(mut g: terminal.Grid, layout: ronq.split.layout.Layout, focus: u8, tab0: str, tab1: str) {
+    if layout.header_rows == 0u64 {
+        return
+    }
+    terminal.clear_rect(mut g, terminal.rect(0u64, 0u64, layout.cols, 1u64), header_style())
+    let st0: terminal.Style = if focus == 0u8 { active_tab_style() } else { inactive_tab_style() }
+    let st1: terminal.Style = if focus == 1u8 { active_tab_style() } else { inactive_tab_style() }
+    let _ = terminal.put_str_clipped(mut g, 0u64, 0u64, layout.left_cols, tab0, st0)
+    if layout.right_cols > 0u64 {
+        let _ = terminal.put_str_clipped(mut g, layout.right_col, 0u64, layout.right_cols, tab1, st1)
+    }
+    if layout.divider_col is .Some(divider) {
+        let _ = terminal.put_str_clipped(mut g, divider, 0u64, 1u64, "│", header_style())
+    }
+}
+
+priv fn draw_pane(mut g: terminal.Grid, layout: ronq.split.layout.Layout, pane: u8, snap: vt.Snapshot) {
+    let cols: u64 = ronq.split.layout.pane_cols(layout, pane)
+    if cols == 0u64 {
+        return
+    }
+    let col0: u64 = ronq.split.layout.pane_col(layout, pane)
+    let rows: u64 = std.num.min<u64>(layout.pane_rows, snap.rows.len())
+    let r: u64 = 0u64
+    while r < rows {
+        let outer_row: u64 = layout.header_rows + r
+        let row_snap: vt.RowSnapshot = snap.rows[r]
+        for span in row_snap.bg_spans {
+            if span.start_col >= cols {
+                continue
+            }
+            let end: u64 = std.num.min<u64>(span.end_col, cols)
+            if end > span.start_col {
+                let st: terminal.Style = terminal.Style {
+                    fg: terminal.Color.Default,
+                    bg: color(span.color),
+                    attr: terminal.ATTR_NONE,
+                }
+                terminal.clear_rect(mut g, terminal.rect(col0 + span.start_col, outer_row, end - span.start_col, 1u64), st)
+            }
+        }
+        for run in row_snap.runs {
+            if run.start_col >= cols {
+                continue
+            }
+            let end: u64 = std.num.min<u64>(run.end_col, cols)
+            if end > run.start_col {
+                let _ = terminal.put_str_clipped(mut g, col0 + run.start_col, outer_row, end - run.start_col, run.text, style(run.style))
+            }
+        }
+        r += 1u64
+    }
+}
+
+
+priv fn place_cursor(mut g: terminal.Grid, layout: ronq.split.layout.Layout, pane: u8, cursor: vt.CursorSnapshot) {
+    let pane_cols: u64 = ronq.split.layout.pane_cols(layout, pane)
+    match cursor {
+        vt.CursorSnapshot.Visible { row, col, shape: _, blink: _ } if pane_cols > 0u64 && layout.pane_rows > 0u64 => {
+            let c: u64 = std.num.min<u64>(col, pane_cols - 1u64)
+            let rr: u64 = std.num.min<u64>(row, layout.pane_rows - 1u64)
+            terminal.set_cursor(mut g, ronq.split.layout.pane_col(layout, pane) + c, layout.header_rows + rr, true)
+        },
+        _ => terminal.hide_cursor(mut g),
+    }
+}
+
+/// Draw the complete split screen into the outer terminal grid.
+///
+/// Header tabs carry an unambiguous focus marker (`[1*]` / `[2*]`), active tabs
+/// use a filled accent style, and the focused pane's cursor is placed on the
+/// outer grid (hidden when it has no visible cursor). A non-empty `status`
+/// appends `[status]` to that pane's tab.
+pub fn draw_frame(
+    mut outer: terminal.Screen,
+    layout: ronq.split.layout.Layout,
+    focus: u8,
+    label0: str,
+    status0: str,
+    snap0: vt.Snapshot,
+    label1: str,
+    status1: str,
+    snap1: vt.Snapshot,
+) {
+    terminal.clear_rect(mut outer.grid, terminal.rect(0u64, 0u64, layout.cols, layout.rows), terminal.default_style())
+    let tab0: str = tab_text(0u8, focus == 0u8, label0, status0)
+    let tab1: str = tab_text(1u8, focus == 1u8, label1, status1)
+    draw_tabs(mut outer.grid, layout, focus, tab0, tab1)
+    if layout.divider_col is .Some(divider) {
+        let r: u64 = layout.header_rows
+        while r < layout.rows {
+            let _ = terminal.put_str_clipped(mut outer.grid, divider, r, 1u64, "│", divider_style())
+            r += 1u64
+        }
+    }
+    draw_pane(mut outer.grid, layout, 0u8, snap0)
+    draw_pane(mut outer.grid, layout, 1u8, snap1)
+
+    if focus == 0u8 {
+        place_cursor(mut outer.grid, layout, 0u8, snap0.cursor)
+    } else {
+        place_cursor(mut outer.grid, layout, 1u8, snap1.cursor)
+    }
+}

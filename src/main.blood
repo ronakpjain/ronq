@@ -17,6 +17,7 @@ fn print_usage(argv0: str, to_stdout: bool) needs { std.sys.Stdio } {
     lines.push("Usage:")
     lines.push("  $argv0 <command1> [command2 ...]")
     lines.push("  $argv0 <config-name>")
+    lines.push("  $argv0 --split \"<command1>\" \"<command2>\"")
     lines.push("  $argv0 --list")
     lines.push("  $argv0 --dry-run <command1> [command2 ...]")
     lines.push("  $argv0 --dry-run <config-name>")
@@ -69,6 +70,11 @@ pub fn main() -> u8 needs {
     if raw_args.is_empty() {
         print_usage(argv0, false)
         return 1
+    }
+    if raw_args[0] == ronq.split.runner.SPLIT_FLAG {
+        return provide { pty.PtySys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+            ronq.split.runner.run(raw_args)
+        }
     }
 
     let args = Vec.new<str>()

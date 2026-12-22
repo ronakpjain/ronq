@@ -155,6 +155,52 @@ Create a minimal starter `./ronq.toml`:
 The file is created atomically with exclusive creation. Existing files and
 symlinks are never overwritten; `--init` reports an error instead.
 
+## Split mode
+
+`--split` runs exactly two shell commands side by side in real, independent
+PTYs (`/bin/sh -c <command>`), emulating each screen with `pkg/vt` and drawing
+both through `pkg/terminal`. It requires a TTY on stdin and stdout; otherwise it
+exits 1 with an error.
+
+```sh
+./ronq --split "npm run dev" "tail -f server.log"
+```
+
+The layout has a header row of tabs (when the terminal is at least 3 rows tall)
+and one divider column (when it is at least 3 columns wide). The focused pane's
+tab is marked with a trailing `*` inside its index, e.g. `[1*] ...` versus
+`[2] ...`, and is drawn with an accent background.
+
+Controls:
+
+- `Ctrl-]` switches focus between the two panes. It is reserved for split mode
+  and is not sent to the focused command.
+- Left-clicking inside a pane switches focus to that pane. Clicks are not sent
+  to a command unless that focused pane's program enabled mouse tracking;
+  mouse, wheel, drag, paste, and focus events are then translated into the
+  mode that pane requested.
+- Keyboard input, `Ctrl-C`, and bracketed paste go only to the focused pane.
+  Each pane keeps its own terminal modes, including alternate screen, bracketed
+  paste, mouse tracking, and Kitty keyboard flags.
+- Terminal resizes reflow both pane emulators and resize both child PTYs.
+
+When a pane's command exits, its tab appends `[exit N]` (or `[signal N]`) and
+the pane remains visible while the other pane keeps running. If the focused
+pane exits first, focus moves to the surviving pane. Closing the surviving pane
+(or pressing `Ctrl-D` at its prompt) ends split mode. The exit status is `0`
+only when both commands exit 0; otherwise it is the first non-zero exit code
+(128 + signal for a signaled command, 1 if unknown). `SIGINT`/`SIGTERM` sent to
+ronq itself terminate the panes, clean up children, restore the terminal, and
+exit 128 + signal.
+
+Limitations: split mode always has exactly two panes, uses `/bin/sh`, and does
+not provide scrollback browsing inside panes (scrollback is retained by each
+VT emulator, but the split view stays on the live viewport). Pixel-resolution
+mouse coordinates from outer terminals with SGR-pixel reporting are not mapped
+into child pixel coordinates. On terminals narrower than 3 columns the divider
+is omitted; at width 1 only the left pane is visible. Outer terminals must
+support raw mode and basic ANSI/VT sequences.
+
 ## Install from a release
 
 Tagged releases (`v*`) publish prebuilt archives and a `SHA256SUMS` file:

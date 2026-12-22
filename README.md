@@ -14,7 +14,9 @@ Raw commands (always treated as shell commands):
 Each command's stdout and stderr are prefixed with `[command]` and run
 concurrently. By default raw mode waits for every command but exits 0 even if
 a command exits nonzero or fails to spawn (legacy behavior); pass `--strict`
-to exit 1 if any raw command fails.
+to exit 1 if any raw command fails. Pass `--jobs N` (`--jobs=N`) to run at most
+`N` raw commands at a time; queued commands launch in their original order as
+slots free up and keep the prefix color assigned by their argument position.
 
 Set a non-empty `NO_COLOR` environment variable to disable ronq's ANSI color
 and reset sequences on all output prefixes and error lines. An unset or empty
@@ -52,6 +54,7 @@ matches a config name or looks like an option.
 ./ronq --list          # print sorted config names from ./ronq.toml, one per line
 ./ronq --dry-run demo  # preview resolved commands without spawning anything
 ./ronq --strict <cmd>  # raw commands: wait for all, exit 1 if any fails
+./ronq --jobs 2 <cmd> ...  # raw commands: run at most 2 concurrently
 ./ronq -- <cmd> ...    # literal raw commands (skip config-name matching)
 ```
 
@@ -87,18 +90,30 @@ runs nothing). `--dry-run --strict` only prints
 the preview and exits 0, since no commands are spawned. `--strict` with missing
 operands is rejected.
 
+`--jobs N` applies only to raw commands (one or many), including literal raw
+commands selected with `--`. `N` must be a positive decimal integer; `0`,
+negative numbers, non-numeric values, and a missing value exit 1. The default is
+unlimited parallelism. `--jobs` combines with `--strict` (wait for all limited
+commands and exit 1 if any fails) and with `--dry-run` (preview only, spawn
+nothing, exit 0). Config mode rejects `--jobs` unless `--dry-run` is previewing,
+and `--list` rejects `--jobs`. Repeating `--jobs` before the first operand is an
+error.
+
 ### Flag combinations
 
 | Combination | Behavior |
 | --- | --- |
 | `--help` with anything | Print usage to stdout, exit 0 |
 | `--list` with operands | Error, exit 1 |
-| `--list` with `--dry-run` or `--strict` | Error, exit 1 |
+| `--list` with `--dry-run`, `--strict`, or `--jobs` | Error, exit 1 |
 | `--dry-run` with raw or config | Print `raw:`/`fg:`/`bg:` preview, spawn nothing, exit 0 |
-| `--dry-run` with `--strict` | Preview only (`--strict` has no effect), exit 0 |
+| `--dry-run` with `--strict` or `--jobs` | Preview only, spawn nothing, exit 0 |
 | `--strict` with raw or `--` literal raw | Run all, exit 1 on any failure, else 0 |
 | `--strict` with config name | Error, exit 1, run nothing |
-| Repeated flags before first operand | Accepted; flag remains set |
+| `--jobs N` with raw or `--` literal raw | Run at most `N` concurrently, exit per `--strict` |
+| `--jobs N` with config name | Error, exit 1, run nothing |
+| Repeated boolean flags before first operand | Accepted; flag remains set |
+| Repeated `--jobs` before first operand | Error, exit 1 |
 | Options after first operand | Preserved as literal command arguments |
 | `--` with no operands | Error (missing arguments), exit 1 |
 

@@ -11,11 +11,12 @@ struct RawState {
 /// Runs raw commands concurrently and prefixes their output.
 pub struct CommandRunner {
     pub commands: Vec<ronq.raw.command.Command>,
+    pub jobs: Option<u64>,
 }
 
-/// Create an empty runner.
+/// Create an empty runner with unlimited parallelism.
 pub fn CommandRunner.new() -> CommandRunner {
-    CommandRunner { commands: Vec.new() }
+    CommandRunner { commands: Vec.new(), jobs: .None }
 }
 
 /// Add a command, assigning the next palette color.
@@ -34,6 +35,11 @@ pub fn CommandRunner.size(runner: CommandRunner) -> u64 {
     runner.commands.len()
 }
 
+/// Limit the number of concurrently running commands to a positive count.
+pub fn CommandRunner.set_jobs(mut runner: CommandRunner, jobs: u64) requires jobs > 0u64 {
+    runner.jobs = .Some(jobs)
+}
+
 /// Whether an exit status counts as a failure in strict mode.
 pub fn exit_failed(exit: std.sys.Exit) -> bool {
     match exit {
@@ -47,26 +53,16 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
     if runner.empty() {
         return true
     }
+    let total = runner.size()
+    let limit = match runner.jobs {
+        .Some(jobs) => jobs,
+        .None => total,
+    }
     let succeeded = true
-    let expected = runner.size()
     let children = std.Vec.new_linear<std.sys.IoChild>()
     let states = Vec.new<RawState>()
-    states.reserve(expected)
-
+    states.reserve(total)
     for command in runner.commands {
-        let child = try {
-            ronq.raw.command.Command.spawn(command)?
-        } catch {
-            std.sys.IoError { kind, path: _ } => {
-                succeeded = false
-                let message = ronq.core.errors.message_for_io(kind)
-                let name = command.name()
-                let color = command.color()
-                let _ = ronq.core.output.emit_error(color, name, message)
-                continue
-            },
-        }
-        children.push_linear(move child)
         states.push(RawState {
             color: command.color(),
             name: command.name(),
@@ -76,18 +72,44 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
         })
     }
 
-    let count = children.len_linear()
-    let done_count: u64 = 0
+    let active_cmd = Vec.new<u64>()
+    let next: u64 = 0u64
+    let done_count: u64 = 0u64
     let scratch = std.bytes.Bytes.with_capacity(4096u64)
 
-    while done_count < count {
-        let progressed = false
-        for i in 0..count {
-            if states[i].done {
-                continue
+    while done_count < total {
+        while next < total && active_cmd.len() < limit {
+            let command = runner.commands[next]
+            let child = try {
+                ronq.raw.command.Command.spawn(command)?
+            } catch {
+                std.sys.IoError { kind, path: _ } => {
+                    succeeded = false
+                    let message = ronq.core.errors.message_for_io(kind)
+                    let name = command.name()
+                    let color = command.color()
+                    let _ = ronq.core.output.emit_error(color, name, message)
+                    states[next].eof = true
+                    states[next].done = true
+                    done_count += 1u64
+                    next += 1u64
+                    continue
+                },
             }
+            children.push_linear(move child)
+            active_cmd.push(next)
+            next += 1u64
+        }
 
-            if !states[i].eof {
+        if active_cmd.is_empty() {
+            break
+        }
+
+        let progressed = false
+        let i: u64 = 0u64
+        while i < active_cmd.len() {
+            let state_index = active_cmd[i]
+            if !states[state_index].eof {
                 scratch.clear()
                 let got_result: std.Option<u64> = try {
                     .Some(children[i].read_stdout_within(mut scratch, 0u64)?)
@@ -98,20 +120,20 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
                 if got_result is .Some(got) {
                     progressed = true
                     if got == 0u64 {
-                        states[i].eof = true
-                        let color = states[i].color.clone()
-                        let name = states[i].name.clone()
-                        states[i].stream.finish(color, name)
+                        states[state_index].eof = true
+                        let color = states[state_index].color.clone()
+                        let name = states[state_index].name.clone()
+                        states[state_index].stream.finish(color, name)
                     } else {
-                        let color = states[i].color.clone()
-                        let name = states[i].name.clone()
+                        let color = states[state_index].color.clone()
+                        let name = states[state_index].name.clone()
                         let bytes: [u8] = scratch.view_of()
-                        states[i].stream.feed(color, name, bytes)
+                        states[state_index].stream.feed(color, name, bytes)
                     }
                 }
             }
 
-            if states[i].eof && !states[i].done {
+            if states[state_index].eof && !states[state_index].done {
                 let exit_result: std.Option<std.sys.Exit> = try {
                     children[i].wait_within(0u64)?
                 } catch {
@@ -121,11 +143,29 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
                     if exit_failed(exit) {
                         succeeded = false
                     }
-                    states[i].done = true
-                    done_count += 1
+                    states[state_index].done = true
+                    done_count += 1u64
                     progressed = true
+
+                    let removed_child = try {
+                        children.swap_remove(i)?
+                    } catch {
+                        std.NotFound { .. } => continue,
+                    }
+                    let _ = try {
+                        active_cmd.swap_remove(i)?
+                    } catch {
+                        std.NotFound { .. } => 0u64,
+                    }
+                    let _ = try {
+                        removed_child.close_exit()?
+                    } catch {
+                        std.sys.IoError { kind: _, path: _ } => std.sys.Exit.Unknown,
+                    }
+                    continue
                 }
             }
+            i += 1u64
         }
 
         if !progressed {
@@ -134,11 +174,7 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
     }
 
     children.drain_with { move child =>
-        let _ = try {
-            child.close_exit()?
-        } catch {
-            std.sys.IoError { kind: _, path: _ } => std.sys.Exit.Unknown,
-        }
+        child.abort()
     }
     succeeded
 }

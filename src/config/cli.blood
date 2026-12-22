@@ -6,8 +6,33 @@ pub struct CliOptions {
     pub list: bool,
     pub dry_run: bool,
     pub strict: bool,
+    pub jobs: Option<u64>,
+    pub error: Option<str>,
     pub literal: bool,
     pub operands: Vec<str>,
+}
+
+/// Parse a positive decimal integer for `--jobs`.
+pub fn parse_jobs(value: str) -> Result<u64, str> {
+    if value.is_empty() {
+        return .Err("--jobs must be a positive integer")
+    }
+    let parsed: u64 = 0u64
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        if byte < '0' || byte > '9' {
+            return .Err("--jobs must be a positive integer")
+        }
+        let digit = (byte - '0').to_u64()
+        if parsed > (std.u64.MAX - digit) / 10u64 {
+            return .Err("--jobs must be a positive integer")
+        }
+        parsed = parsed * 10u64 + digit
+    }
+    if parsed == 0u64 {
+        return .Err("--jobs must be a positive integer")
+    }
+    .Ok(parsed)
 }
 
 /// Parse leading options; operands and `--` literal tails are preserved.
@@ -17,6 +42,8 @@ pub fn parse_cli(args: [str]) -> CliOptions {
         list: false,
         dry_run: false,
         strict: false,
+        jobs: .None,
+        error: .None,
         literal: false,
         operands: Vec.new(),
     }
@@ -48,6 +75,40 @@ pub fn parse_cli(args: [str]) -> CliOptions {
             }
             if arg == "--strict" {
                 options.strict = true
+                i += 1u64
+                continue
+            }
+            if arg == "--jobs" {
+                if options.jobs is .Some(_) {
+                    options.error = .Some("--jobs specified more than once")
+                    i += 1u64
+                    if i < args.len() {
+                        i += 1u64
+                    }
+                    continue
+                }
+                if i + 1u64 >= args.len() {
+                    options.error = .Some("--jobs must be a positive integer")
+                    i += 1u64
+                    continue
+                }
+                match parse_jobs(args[i + 1u64]) {
+                    .Ok(value) => options.jobs = .Some(value),
+                    .Err(message) => options.error = .Some(message),
+                }
+                i += 2u64
+                continue
+            }
+            if arg.starts_with("--jobs=") {
+                if options.jobs is .Some(_) {
+                    options.error = .Some("--jobs specified more than once")
+                    i += 1u64
+                    continue
+                }
+                match parse_jobs(arg[7..]) {
+                    .Ok(value) => options.jobs = .Some(value),
+                    .Err(message) => options.error = .Some(message),
+                }
                 i += 1u64
                 continue
             }

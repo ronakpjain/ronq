@@ -61,6 +61,22 @@ strip_ansi() {
     perl -pe 's/\e\[[0-9;]*m//g' "$1"
 }
 
+assert_colored_line() {
+    label=$1
+    file=$2
+    code=$3
+    cmd=$4
+    word=$5
+    needle=$(printf '\033[%sm[%s]\033[0m %s' "$code" "$cmd" "$word")
+    if grep -Fq -- "$needle" "$file"; then
+        pass "$label"
+    else
+        fail "$label (missing colored line for [$cmd] $word)"
+        printf '%s\n' "--- $file ---" >&2
+        cat "$file" >&2
+    fi
+}
+
 # Poll for a marker file with a bounded number of 20ms sleeps.
 wait_for_file() {
     file=$1
@@ -907,6 +923,223 @@ else
     else
         fail "cwd foreground trap marker missing"
     fi
+fi
+
+# 25. --jobs limits concurrent raw commands, refills freed slots promptly, and
+# keeps each command's original palette color and launch order.
+CASE="$TMP_ROOT/raw-jobs"
+mkdir -p "$CASE"
+CMD1='touch s1; i=0; while [ ! -e r1 ] && [ $i -lt 300 ]; do sleep 0.02; i=$((i+1)); done; echo one'
+CMD2='touch s2; i=0; while [ ! -e r2 ] && [ $i -lt 300 ]; do sleep 0.02; i=$((i+1)); done; echo two'
+CMD3='touch s3; i=0; while [ ! -e r3 ] && [ $i -lt 300 ]; do sleep 0.02; i=$((i+1)); done; echo three'
+CMD4='touch s4; i=0; while [ ! -e r4 ] && [ $i -lt 300 ]; do sleep 0.02; i=$((i+1)); done; echo four'
+(
+    cd "$CASE" || exit 1
+    exec env -u NO_COLOR "$BIN" --jobs 2 "$CMD1" "$CMD2" "$CMD3" "$CMD4"
+) >"$CASE/out" 2>"$CASE/err" &
+JOBS_PID=$!
+if wait_for_file "$CASE/s1" 150 && wait_for_file "$CASE/s2" 150; then
+    pass "--jobs starts up to two commands"
+    sleep 0.05
+    if [ ! -e "$CASE/s3" ] && [ ! -e "$CASE/s4" ]; then
+        pass "--jobs does not exceed the limit"
+    else
+        fail "--jobs launched more than two commands"
+    fi
+    touch "$CASE/r1"
+    if wait_for_file "$CASE/s3" 150; then
+        pass "--jobs refills a freed slot promptly"
+    else
+        fail "--jobs did not refill a freed slot promptly"
+    fi
+    sleep 0.05
+    if [ -e "$CASE/s4" ]; then
+        fail "--jobs launched fourth command before second slot freed"
+    else
+        pass "--jobs keeps remaining command queued"
+    fi
+    touch "$CASE/r2"
+    if wait_for_file "$CASE/s4" 150; then
+        pass "--jobs launches next queued command after second slot frees"
+    else
+        fail "--jobs did not launch fourth command after second slot freed"
+    fi
+    touch "$CASE/r3" "$CASE/r4"
+    wait "$JOBS_PID"
+    assert_eq "--jobs run exits 0" 0 "$?"
+    assert_colored_line "--jobs retains first command color" "$CASE/out" 32 "$CMD1" one
+    assert_colored_line "--jobs retains second command color" "$CASE/out" 36 "$CMD2" two
+    assert_colored_line "--jobs retains third command color" "$CASE/out" 33 "$CMD3" three
+    assert_colored_line "--jobs retains fourth command color" "$CASE/out" 35 "$CMD4" four
+    assert_eq "--jobs run writes no stderr" "" "$(cat "$CASE/err")"
+else
+    kill -KILL "$JOBS_PID" 2>/dev/null || true
+    wait "$JOBS_PID" 2>/dev/null || true
+    fail "--jobs did not start initial commands"
+fi
+
+# 26. --jobs drives both legacy and --strict raw modes, including combined flags.
+CASE="$TMP_ROOT/jobs-strict"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --strict --jobs 1 false true
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--strict --jobs 1 false true exits 1" 1 "$?"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --strict --jobs 1 "exit 7" "touch strict-jobs-after"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--strict --jobs waits for remaining command" 1 "$?"
+if [ -e "$CASE/strict-jobs-after" ]; then
+    pass "--strict --jobs runs queued command after failure"
+else
+    fail "--strict --jobs skipped queued command"
+fi
+(
+    cd "$CASE" || exit 1
+    "$BIN" --jobs 1 --strict "echo strict-one" "echo strict-two"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--jobs before --strict exits 0 on success" 0 "$?"
+strip_ansi "$TMP_ROOT/out" >"$TMP_ROOT/plain"
+assert_contains "--jobs --strict runs first" "$TMP_ROOT/plain" "strict-one"
+assert_contains "--jobs --strict runs second" "$TMP_ROOT/plain" "strict-two"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --jobs 1 false true
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "legacy --jobs ignores nonzero exits" 0 "$?"
+
+# 27. --jobs combines with --dry-run without spawning and with -- literal commands.
+CASE="$TMP_ROOT/jobs-dry-literal"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.true]
+fg = "touch jobs-config-marker"
+[configs.demo]
+bg = "touch jobs-bg-marker"
+fg = "touch jobs-fg-marker"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" --dry-run --jobs 1 "touch jobs-dry-marker"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--dry-run --jobs exits 0" 0 "$?"
+printf 'raw: touch jobs-dry-marker\n' >"$TMP_ROOT/expected"
+if cmp -s "$TMP_ROOT/expected" "$TMP_ROOT/out"; then
+    pass "--dry-run --jobs previews without spawning"
+else
+    fail "--dry-run --jobs preview mismatch"
+    cat "$TMP_ROOT/out" >&2
+fi
+if [ -e "$CASE/jobs-dry-marker" ]; then
+    fail "--dry-run --jobs spawned a command"
+else
+    pass "--dry-run --jobs did not spawn commands"
+fi
+(
+    cd "$CASE" || exit 1
+    "$BIN" --strict --dry-run --jobs 1 "touch jobs-strict-dry-marker"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--strict --dry-run --jobs exits 0" 0 "$?"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --jobs 2 --dry-run demo
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--dry-run --jobs config previews" 0 "$?"
+printf 'fg: touch jobs-fg-marker\nbg: touch jobs-bg-marker\n' >"$TMP_ROOT/expected"
+if cmp -s "$TMP_ROOT/expected" "$TMP_ROOT/out"; then
+    pass "--dry-run --jobs config preview labels"
+else
+    fail "--dry-run --jobs config preview mismatch"
+    cat "$TMP_ROOT/out" >&2
+fi
+if [ -e "$CASE/jobs-fg-marker" ] || [ -e "$CASE/jobs-bg-marker" ] || [ -e "$CASE/jobs-strict-dry-marker" ]; then
+    fail "--dry-run --jobs spawned config or strict command"
+else
+    pass "--dry-run --jobs spawned nothing"
+fi
+(
+    cd "$CASE" || exit 1
+    "$BIN" --jobs 1 -- true
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--jobs -- literal raw command exits 0" 0 "$?"
+if [ -e "$CASE/jobs-config-marker" ]; then
+    fail "--jobs -- ran matching config"
+else
+    pass "--jobs -- bypassed matching config"
+fi
+
+# 28. --jobs validation rejects bad values, duplicates, config mode, and --list.
+CASE="$TMP_ROOT/jobs-invalid"
+mkdir -p "$CASE"
+for BAD in 0 -1 abc 1x; do
+    (
+        cd "$CASE" || exit 1
+        "$BIN" --jobs "$BAD" "echo hi"
+    ) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+    assert_eq "--jobs $BAD exits 1" 1 "$?"
+    assert_contains "--jobs $BAD reports error" "$TMP_ROOT/err" "--jobs must be a positive integer"
+done
+(
+    cd "$CASE" || exit 1
+    "$BIN" --jobs
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--jobs without value exits 1" 1 "$?"
+assert_contains "--jobs without value reports error" "$TMP_ROOT/err" "--jobs must be a positive integer"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --jobs 1 --jobs 2 "echo hi"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "duplicate --jobs exits 1" 1 "$?"
+assert_contains "duplicate --jobs reports error" "$TMP_ROOT/err" "--jobs specified more than once"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --jobs=2 "echo alpha" "echo beta"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--jobs=2 exits 0" 0 "$?"
+strip_ansi "$TMP_ROOT/out" >"$TMP_ROOT/plain"
+assert_contains "--jobs=2 runs first command" "$TMP_ROOT/plain" "[echo alpha] alpha"
+assert_contains "--jobs=2 runs second command" "$TMP_ROOT/plain" "[echo beta] beta"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --list --jobs 2
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--list with --jobs exits 1" 1 "$?"
+assert_contains "--list with --jobs reports conflict" "$TMP_ROOT/err" "--list cannot be combined with --jobs"
+
+CASE="$TMP_ROOT/jobs-config"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.demo]
+fg = "touch jobs-config-run-marker"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" --jobs 2 demo
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--jobs with config exits 1" 1 "$?"
+assert_contains "--jobs with config reports raw-only" "$TMP_ROOT/err" "--jobs is only supported for raw commands"
+if [ -e "$CASE/jobs-config-run-marker" ]; then
+    fail "--jobs with config spawned a command"
+else
+    pass "--jobs with config did not spawn commands"
+fi
+
+# 29. --jobs combines with NO_COLOR, preserving plain prefixes for all commands.
+CASE="$TMP_ROOT/jobs-no-color"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    env NO_COLOR=1 "$BIN" --jobs 1 "echo alpha" "echo beta"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "NO_COLOR --jobs exits 0" 0 "$?"
+assert_line "NO_COLOR --jobs first plain prefix" "$TMP_ROOT/out" "[echo alpha] alpha"
+assert_line "NO_COLOR --jobs second plain prefix" "$TMP_ROOT/out" "[echo beta] beta"
+if LC_ALL=C grep -q "$(printf '\033')" "$TMP_ROOT/out"; then
+    fail "NO_COLOR --jobs output contains escape bytes"
+else
+    pass "NO_COLOR --jobs output contains no escape bytes"
 fi
 
 if [ "$FAILURES" -ne 0 ]; then

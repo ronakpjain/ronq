@@ -38,3 +38,11 @@ test "exit_failed treats nonzero signals and unknown statuses as failures" {
     assert ronq.raw.runner.exit_failed(.Signal { number: 15u8 })
     assert ronq.raw.runner.exit_failed(.Unknown)
 }
+
+test "runner defaults to unlimited jobs and stores a positive limit" {
+    let runner = ronq.raw.runner.CommandRunner.new()
+    assert runner.jobs is .None
+    runner.set_jobs(3u64)
+    assert runner.jobs is .Some(3u64)
+    assert (runner.jobs ?? 0u64) == 3u64
+}

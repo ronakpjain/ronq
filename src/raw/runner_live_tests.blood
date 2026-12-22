@@ -64,3 +64,42 @@ test "strict runner fails when a command is terminated by a signal" {
         assert code == 1u8
     }
 }
+
+test "runner with jobs limit executes every command with its original color" {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Clock.Live, std.sys.Env.Test } {
+        let runner = ronq.raw.runner.CommandRunner.new()
+        runner.set_jobs(2u64)
+        runner.add("echo first")
+        runner.add("echo second")
+        runner.add("echo third")
+        runner.add("echo fourth")
+        runner.run_all()
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        let reset = ronq.core.color.reset()
+        let colors = [
+            ronq.core.color.get(0u64),
+            ronq.core.color.get(1u64),
+            ronq.core.color.get(2u64),
+            ronq.core.color.get(3u64),
+        ]
+        let names = ["echo first", "echo second", "echo third", "echo fourth"]
+        let words = ["first", "second", "third", "fourth"]
+        for i in 0..4u64 {
+            let line = "${colors[i]}[${names[i]}]${reset} ${words[i]}\n"
+            assert output.contains(line)
+        }
+    }
+}
+
+test "strict runner honors jobs limit and aggregates failures" {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Clock.Live, std.sys.Env.Test } {
+        let runner = ronq.raw.runner.CommandRunner.new()
+        runner.set_jobs(1u64)
+        runner.add("exit 7")
+        runner.add("echo strict-after")
+        let code = runner.run_all_strict()
+        assert code == 1u8
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        assert output.contains("strict-after")
+    }
+}

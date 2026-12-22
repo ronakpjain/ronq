@@ -21,6 +21,7 @@ fn print_usage(argv0: str, to_stdout: bool) needs { std.sys.Stdio } {
     lines.push("  $argv0 --dry-run <command1> [command2 ...]")
     lines.push("  $argv0 --dry-run <config-name>")
     lines.push("  $argv0 --strict <command1> [command2 ...]")
+    lines.push("  $argv0 --jobs N <command1> [command2 ...]")
     lines.push("  $argv0 --help")
     lines.push("  $argv0 -- <literal raw command> [command2 ...]")
     lines.push("")
@@ -31,6 +32,7 @@ fn print_usage(argv0: str, to_stdout: bool) needs { std.sys.Stdio } {
     lines.push("  --init       Create a starter ./ronq.toml")
     lines.push("  --dry-run    Preview resolved raw/fg/bg commands without running them")
     lines.push("  --strict     Raw mode: wait for all commands and exit 1 if any fails")
+    lines.push("  --jobs N     Raw mode: run at most N commands concurrently (default unlimited)")
     lines.push("  --           Treat all remaining arguments as literal raw commands")
     lines.push("")
     lines.push("Config file (optional): ./ronq.toml")
@@ -93,6 +95,10 @@ pub fn main() -> u8 needs {
             return ronq.config.commands.run_check()
         }
     }
+    if parsed.error is .Some(message) {
+        std.sys.Stdio.eprintln("Error: $message")
+        return 1
+    }
     if parsed.list {
         if parsed.dry_run {
             std.sys.Stdio.eprintln("Error: --list cannot be combined with --dry-run")
@@ -100,6 +106,10 @@ pub fn main() -> u8 needs {
         }
         if parsed.strict {
             std.sys.Stdio.eprintln("Error: --list cannot be combined with --strict")
+            return 1
+        }
+        if parsed.jobs is .Some(_) {
+            std.sys.Stdio.eprintln("Error: --list cannot be combined with --jobs")
             return 1
         }
         if !parsed.operands.is_empty() {
@@ -141,6 +151,9 @@ pub fn main() -> u8 needs {
                 for command in move commands {
                     runner.add(command)
                 }
+                if parsed.jobs is .Some(limit) {
+                    runner.set_jobs(limit)
+                }
                 if parsed.strict {
                     if runner.run_all_strict() == 0u8 {
                         0
@@ -162,6 +175,9 @@ pub fn main() -> u8 needs {
                 0
             } else if parsed.strict {
                 std.sys.Stdio.eprintln("Error: --strict is only supported for raw commands")
+                1
+            } else if parsed.jobs is .Some(_) {
+                std.sys.Stdio.eprintln("Error: --jobs is only supported for raw commands")
                 1
             } else {
                 provide { ronq.proc.signals.CProc } {

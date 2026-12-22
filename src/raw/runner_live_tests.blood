@@ -31,3 +31,36 @@ test "runner ignores nonzero command exit statuses" {
         assert std.sys.Stdio.Capture.stderr_text()? == ""
     }
 }
+
+test "strict runner succeeds when all commands exit zero" {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let runner = ronq.raw.runner.CommandRunner.new()
+        runner.add("echo strict-ok")
+        let code = runner.run_all_strict()
+        assert code == 0u8
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        assert output.contains("strict-ok")
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "strict runner waits for all commands and fails on nonzero exit" {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let runner = ronq.raw.runner.CommandRunner.new()
+        runner.add("exit 7")
+        runner.add("sleep 0.05; echo strict-waited")
+        let code = runner.run_all_strict()
+        assert code == 1u8
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        assert output.contains("strict-waited")
+    }
+}
+
+test "strict runner fails when a command is terminated by a signal" {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let runner = ronq.raw.runner.CommandRunner.new()
+        runner.add(r"kill -TERM $$")
+        let code = runner.run_all_strict()
+        assert code == 1u8
+    }
+}

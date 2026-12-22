@@ -31,3 +31,10 @@ test "runner keeps insertion order" {
     assert runner.commands[1].name() == "second"
     assert runner.commands[2].name() == "third"
 }
+
+test "exit_failed treats nonzero signals and unknown statuses as failures" {
+    assert !ronq.raw.runner.exit_failed(.Code { code: 0u8 })
+    assert ronq.raw.runner.exit_failed(.Code { code: 7u8 })
+    assert ronq.raw.runner.exit_failed(.Signal { number: 15u8 })
+    assert ronq.raw.runner.exit_failed(.Unknown)
+}

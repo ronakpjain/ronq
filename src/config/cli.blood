@@ -5,6 +5,7 @@ pub struct CliOptions {
     pub help: bool,
     pub list: bool,
     pub dry_run: bool,
+    pub strict: bool,
     pub literal: bool,
     pub operands: Vec<str>,
 }
@@ -15,6 +16,7 @@ pub fn parse_cli(args: [str]) -> CliOptions {
         help: false,
         list: false,
         dry_run: false,
+        strict: false,
         literal: false,
         operands: Vec.new(),
     }
@@ -41,6 +43,11 @@ pub fn parse_cli(args: [str]) -> CliOptions {
             }
             if arg == "--dry-run" {
                 options.dry_run = true
+                i += 1u64
+                continue
+            }
+            if arg == "--strict" {
+                options.strict = true
                 i += 1u64
                 continue
             }

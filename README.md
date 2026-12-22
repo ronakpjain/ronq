@@ -12,7 +12,9 @@ Raw commands (always treated as shell commands):
 ```
 
 Each command's stdout and stderr are prefixed with `[command]` and run
-concurrently.
+concurrently. By default raw mode waits for every command but exits 0 even if
+a command exits nonzero or fails to spawn (legacy behavior); pass `--strict`
+to exit 1 if any raw command fails.
 
 Config mode uses `./ronq.toml` in the current directory:
 
@@ -44,12 +46,14 @@ matches a config name or looks like an option.
 ./ronq --help          # print usage to stdout and exit 0
 ./ronq --list          # print sorted config names from ./ronq.toml, one per line
 ./ronq --dry-run demo  # preview resolved commands without spawning anything
+./ronq --strict <cmd>  # raw commands: wait for all, exit 1 if any fails
 ./ronq -- <cmd> ...    # literal raw commands (skip config-name matching)
 ```
 
 `--list` reads `./ronq.toml` and exits 1 with an error if the file is missing
 or invalid; it does not take command arguments and cannot be combined with
-`--dry-run`. `--help` takes precedence over other flags and operands.
+`--dry-run` or `--strict`. `--help` takes precedence over other flags and
+operands.
 
 `--dry-run` resolves raw commands or a config and prints one line per command,
 labeling each with `raw:`, `fg:`, or `bg:` (foreground first, then background
@@ -68,6 +72,30 @@ reports missing or invalid config files and parse errors. It combines with `--`
 to preview literal raw operands (`--dry-run -- demo` prints `raw: demo` even
 when a config named `demo` exists). `--` with no operands is rejected as
 missing arguments.
+
+`--strict` applies only to raw commands (one or many), including raw commands
+selected with `--`: it waits for every spawned command to finish, then exits 1
+if any command exited nonzero, was terminated by a signal, or failed to spawn
+(or wait). It never short-circuits or kills remaining commands; all output is
+still prefixed as usual. `--strict` rejects config mode (`--strict dev` exits 1 with an error and
+runs nothing). `--dry-run --strict` only prints
+the preview and exits 0, since no commands are spawned. `--strict` with missing
+operands is rejected.
+
+### Flag combinations
+
+| Combination | Behavior |
+| --- | --- |
+| `--help` with anything | Print usage to stdout, exit 0 |
+| `--list` with operands | Error, exit 1 |
+| `--list` with `--dry-run` or `--strict` | Error, exit 1 |
+| `--dry-run` with raw or config | Print `raw:`/`fg:`/`bg:` preview, spawn nothing, exit 0 |
+| `--dry-run` with `--strict` | Preview only (`--strict` has no effect), exit 0 |
+| `--strict` with raw or `--` literal raw | Run all, exit 1 on any failure, else 0 |
+| `--strict` with config name | Error, exit 1, run nothing |
+| Repeated flags before first operand | Accepted; flag remains set |
+| Options after first operand | Preserved as literal command arguments |
+| `--` with no operands | Error (missing arguments), exit 1 |
 
 ## Install from a release
 

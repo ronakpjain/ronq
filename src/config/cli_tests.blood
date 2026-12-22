@@ -265,3 +265,22 @@ test "parse_cli recognizes dry_run before operands and preserves literal tail" {
     assert after.operands.len() == 2u64
     assert after.operands[1] == "--list"
 }
+
+test "parse_cli recognizes strict before operands and preserves it afterward" {
+    let strict = ronq.config.cli.parse_cli(["ronq", "--strict", "echo hi", "echo bye"])
+    assert strict.strict
+    assert strict.operands.len() == 2u64
+    assert strict.operands[0] == "echo hi"
+
+    let after = ronq.config.cli.parse_cli(["ronq", "--dry-run", "echo hi", "--strict"])
+    assert !after.strict
+    assert after.dry_run
+    assert after.operands.len() == 2u64
+    assert after.operands[1] == "--strict"
+
+    let literal = ronq.config.cli.parse_cli(["ronq", "--strict", "--", "--strict"])
+    assert literal.strict
+    assert literal.literal
+    assert literal.operands.len() == 1u64
+    assert literal.operands[0] == "--strict"
+}

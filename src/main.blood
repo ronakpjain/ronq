@@ -20,6 +20,7 @@ fn print_usage(argv0: str, to_stdout: bool) needs { std.sys.Stdio } {
     lines.push("  $argv0 --list")
     lines.push("  $argv0 --dry-run <command1> [command2 ...]")
     lines.push("  $argv0 --dry-run <config-name>")
+    lines.push("  $argv0 --strict <command1> [command2 ...]")
     lines.push("  $argv0 --help")
     lines.push("  $argv0 -- <literal raw command> [command2 ...]")
     lines.push("")
@@ -27,6 +28,7 @@ fn print_usage(argv0: str, to_stdout: bool) needs { std.sys.Stdio } {
     lines.push("  --help       Print this help and exit 0")
     lines.push("  --list       Print sorted config names from ./ronq.toml")
     lines.push("  --dry-run    Preview resolved raw/fg/bg commands without running them")
+    lines.push("  --strict     Raw mode: wait for all commands and exit 1 if any fails")
     lines.push("  --           Treat all remaining arguments as literal raw commands")
     lines.push("")
     lines.push("Config file (optional): ./ronq.toml")
@@ -81,6 +83,10 @@ pub fn main() -> u8 needs {
             std.sys.Stdio.eprintln("Error: --list cannot be combined with --dry-run")
             return 1
         }
+        if parsed.strict {
+            std.sys.Stdio.eprintln("Error: --list cannot be combined with --strict")
+            return 1
+        }
         if !parsed.operands.is_empty() {
             std.sys.Stdio.eprintln("Error: --list does not take command arguments")
             return 1
@@ -120,8 +126,16 @@ pub fn main() -> u8 needs {
                 for command in move commands {
                     runner.add(command)
                 }
-                runner.run_all()
-                0
+                if parsed.strict {
+                    if runner.run_all_strict() == 0u8 {
+                        0
+                    } else {
+                        1
+                    }
+                } else {
+                    runner.run_all()
+                    0
+                }
             }
         },
         .Config { name, config } => {
@@ -131,6 +145,9 @@ pub fn main() -> u8 needs {
                     write_stdout_line("bg: ${config.bg[i]}")
                 }
                 0
+            } else if parsed.strict {
+                std.sys.Stdio.eprintln("Error: --strict is only supported for raw commands")
+                1
             } else {
                 provide { ronq.proc.signals.CProc } {
                     match ronq.proc.orchestrator.run_config(name, config) {

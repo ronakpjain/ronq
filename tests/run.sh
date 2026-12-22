@@ -450,6 +450,123 @@ assert_contains "--dry-run -- missing operands reports error" "$TMP_ROOT/err" "E
 assert_eq "--list with --dry-run exits 1" 1 "$?"
 assert_contains "--list with --dry-run reports conflict" "$TMP_ROOT/err" "--list cannot be combined with --dry-run"
 
+# 18. Default raw mode preserves legacy behavior: failures are ignored and exit is 0.
+CASE="$TMP_ROOT/strict-legacy"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    "$BIN" "exit 7" "echo legacy-ok"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "legacy raw failure exits 0" 0 "$?"
+strip_ansi "$TMP_ROOT/out" >"$TMP_ROOT/plain"
+assert_contains "legacy raw still runs other commands" "$TMP_ROOT/plain" "legacy-ok"
+
+# 19. --strict succeeds only when every raw command succeeds.
+CASE="$TMP_ROOT/strict"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --strict "echo strict-ok" "echo strict-second"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--strict all success exits 0" 0 "$?"
+strip_ansi "$TMP_ROOT/out" >"$TMP_ROOT/plain"
+assert_contains "--strict runs first command" "$TMP_ROOT/plain" "strict-ok"
+assert_contains "--strict runs second command" "$TMP_ROOT/plain" "strict-second"
+
+# 20. --strict waits for all commands despite failure and exits nonzero.
+CASE="$TMP_ROOT/strict-fail"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --strict "exit 7" "sleep 0.1; echo strict-waited"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--strict nonzero exits 1" 1 "$?"
+strip_ansi "$TMP_ROOT/out" >"$TMP_ROOT/plain"
+assert_contains "--strict waited for remaining command" "$TMP_ROOT/plain" "strict-waited"
+
+# 21. --strict counts signaled commands as failures.
+CASE="$TMP_ROOT/strict-signal"
+mkdir -p "$CASE"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --strict 'kill -TERM $$'
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--strict signaled command exits 1" 1 "$?"
+
+# 22. --strict is raw-only; config mode is rejected without spawning.
+CASE="$TMP_ROOT/strict-config"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.demo]
+fg = "touch strict-config-marker"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" --strict demo
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--strict config exits 1" 1 "$?"
+assert_contains "--strict config reports raw-only" "$TMP_ROOT/err" "--strict is only supported for raw commands"
+if [ -e "$CASE/strict-config-marker" ]; then
+    fail "--strict config spawned a command"
+else
+    pass "--strict config did not spawn commands"
+fi
+(
+    cd "$CASE" || exit 1
+    "$BIN" --strict -- true
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--strict -- literal raw command exits 0" 0 "$?"
+if [ -e "$CASE/strict-config-marker" ]; then
+    fail "--strict -- ran matching config"
+else
+    pass "--strict -- bypassed matching config"
+fi
+
+# 23. --strict with --dry-run only previews; missing operands and list conflicts error.
+(
+    cd "$CASE" || exit 1
+    "$BIN" --strict --dry-run "touch strict-dry-marker"
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--strict --dry-run exits 0" 0 "$?"
+printf 'raw: touch strict-dry-marker\n' >"$TMP_ROOT/expected"
+if cmp -s "$TMP_ROOT/expected" "$TMP_ROOT/out"; then
+    pass "--strict --dry-run previews raw command"
+else
+    fail "--strict --dry-run preview mismatch"
+    cat "$TMP_ROOT/out" >&2
+fi
+if [ -e "$CASE/strict-dry-marker" ]; then
+    fail "--strict --dry-run spawned a command"
+else
+    pass "--strict --dry-run did not spawn"
+fi
+(
+    cd "$CASE" || exit 1
+    "$BIN" --strict
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--strict missing operands exits 1" 1 "$?"
+assert_contains "--strict missing operands reports error" "$TMP_ROOT/err" "Error: missing arguments"
+(
+    cd "$CASE" || exit 1
+    "$BIN" --list --strict
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--list with --strict exits 1" 1 "$?"
+assert_contains "--list with --strict reports conflict" "$TMP_ROOT/err" "--list cannot be combined with --strict"
+
+# 24. Flag-looking arguments after the first operand stay literal operands.
+(
+    cd "$CASE" || exit 1
+    "$BIN" --dry-run "echo hi" --strict
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "--dry-run preserves trailing flag-like operand" 0 "$?"
+printf 'raw: echo hi\nraw: --strict\n' >"$TMP_ROOT/expected"
+if cmp -s "$TMP_ROOT/expected" "$TMP_ROOT/out"; then
+    pass "trailing --strict stays literal operand"
+else
+    fail "trailing --strict was parsed as option"
+    cat "$TMP_ROOT/out" >&2
+fi
+
 if [ "$FAILURES" -ne 0 ]; then
     printf '\n%d test(s) failed\n' "$FAILURES" >&2
     exit 1

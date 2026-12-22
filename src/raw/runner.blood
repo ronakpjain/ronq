@@ -34,11 +34,20 @@ pub fn CommandRunner.size(runner: CommandRunner) -> u64 {
     runner.commands.len()
 }
 
-/// Spawn all commands and stream their prefixed output until every child exits.
-pub fn CommandRunner.run_all(runner: CommandRunner) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } {
-    if runner.empty() {
-        return
+/// Whether an exit status counts as a failure in strict mode.
+pub fn exit_failed(exit: std.sys.Exit) -> bool {
+    match exit {
+        .Code { code } => code != 0u8,
+        .Signal { number: _ } => true,
+        .Unknown => true,
     }
+}
+
+fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    if runner.empty() {
+        return true
+    }
+    let succeeded = true
     let expected = runner.size()
     let children = std.Vec.new_linear<std.sys.IoChild>()
     let states = Vec.new<RawState>()
@@ -49,6 +58,7 @@ pub fn CommandRunner.run_all(runner: CommandRunner) needs { std.sys.Process, std
             ronq.raw.command.Command.spawn(command)?
         } catch {
             std.sys.IoError { kind, path: _ } => {
+                succeeded = false
                 let message = ronq.core.errors.message_for_io(kind)
                 let name = command.name()
                 let color = command.color()
@@ -108,7 +118,9 @@ pub fn CommandRunner.run_all(runner: CommandRunner) needs { std.sys.Process, std
                     std.sys.IoError { kind: _, path: _ } => .Some(std.sys.Exit.Unknown),
                 }
                 if exit_result is .Some(exit) {
-                    let _ = exit
+                    if exit_failed(exit) {
+                        succeeded = false
+                    }
                     states[i].done = true
                     done_count += 1
                     progressed = true
@@ -127,5 +139,20 @@ pub fn CommandRunner.run_all(runner: CommandRunner) needs { std.sys.Process, std
         } catch {
             std.sys.IoError { kind: _, path: _ } => std.sys.Exit.Unknown,
         }
+    }
+    succeeded
+}
+
+/// Spawn all commands and stream their prefixed output until every child exits.
+pub fn CommandRunner.run_all(runner: CommandRunner) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let _ = execute(runner)
+}
+
+/// Strict raw mode: wait for all commands, returning 0 only if every one succeeds.
+pub fn CommandRunner.run_all_strict(runner: CommandRunner) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    if execute(runner) {
+        0u8
+    } else {
+        1u8
     }
 }

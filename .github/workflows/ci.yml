@@ -41,5 +41,8 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
+      - name: Fetch locked Blood dependencies
+        run: blood pkg fetch
+
       - name: Build and test
         run: make test

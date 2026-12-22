@@ -1,0 +1,124 @@
+namespace ronq.raw.runner
+
+struct RawState {
+    color: str,
+    name: str,
+    stream: ronq.core.output.LineStream,
+    eof: bool = false,
+    done: bool = false,
+}
+
+/// Runs raw commands concurrently and prefixes their output.
+pub struct CommandRunner {
+    pub commands: Vec<ronq.raw.command.Command>,
+}
+
+/// Create an empty runner.
+pub fn CommandRunner.new() -> CommandRunner {
+    CommandRunner { commands: Vec.new() }
+}
+
+/// Add a command, assigning the next palette color.
+pub fn CommandRunner.add(mut runner: CommandRunner, command: str) {
+    let color = ronq.core.color.get(runner.commands.len())
+    runner.commands.push(ronq.raw.command.Command.new(command, color))
+}
+
+/// Whether the runner has no commands.
+pub fn CommandRunner.empty(runner: CommandRunner) -> bool {
+    runner.commands.is_empty()
+}
+
+/// Number of commands in the runner.
+pub fn CommandRunner.size(runner: CommandRunner) -> u64 {
+    runner.commands.len()
+}
+
+/// Spawn all commands and stream their prefixed output until every child exits.
+pub fn CommandRunner.run_all(runner: CommandRunner) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let children = std.Vec.new_linear<std.sys.IoChild>()
+    let states = Vec.new<RawState>()
+
+    for command in runner.commands {
+        let child = try {
+            ronq.raw.command.Command.spawn(command)?
+        } catch {
+            std.sys.IoError { kind, path: _ } => {
+                let message = ronq.core.errors.message_for_io(kind)
+                ronq.core.output.emit_error(command.color, command.text, message)
+                continue
+            },
+        }
+        children.push_linear(move child)
+        states.push(RawState {
+            color: command.color.clone(),
+            name: command.text.clone(),
+            stream: ronq.core.output.LineStream.new(),
+            eof: false,
+            done: false,
+        })
+    }
+
+    let count = children.len_linear()
+    let done_count: u64 = 0
+    let scratch = std.bytes.Bytes.with_capacity(4096u64)
+
+    while done_count < count {
+        let progressed = false
+        for i in 0..count {
+            if states[i].done {
+                continue
+            }
+
+            if !states[i].eof {
+                scratch.clear()
+                let got_result: std.Option<u64> = try {
+                    .Some(children[i].read_stdout_within(mut scratch, 0u64)?)
+                } catch {
+                    std.sys.IoError { kind: .TimedOut, path: _ } => .None,
+                    std.sys.IoError { kind: _, path: _ } => .Some(0u64),
+                }
+                if got_result is .Some(got) {
+                    progressed = true
+                    if got == 0u64 {
+                        states[i].eof = true
+                        let color = states[i].color.clone()
+                        let name = states[i].name.clone()
+                        states[i].stream.finish(color, name)
+                    } else {
+                        let color = states[i].color.clone()
+                        let name = states[i].name.clone()
+                        let bytes: [u8] = scratch.view_of()
+                        states[i].stream.feed(color, name, bytes)
+                    }
+                }
+            }
+
+            if states[i].eof && !states[i].done {
+                let exit_result: std.Option<std.sys.Exit> = try {
+                    children[i].wait_within(0u64)?
+                } catch {
+                    std.sys.IoError { kind: _, path: _ } => .Some(std.sys.Exit.Unknown),
+                }
+                if exit_result is .Some(exit) {
+                    let _ = exit
+                    states[i].done = true
+                    done_count += 1
+                    progressed = true
+                }
+            }
+        }
+
+        if !progressed {
+            std.time.sleep(std.time.millis(5i64))
+        }
+    }
+
+    children.drain_with { move child =>
+        let _ = try {
+            child.close_exit()?
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => std.sys.Exit.Unknown,
+        }
+    }
+}

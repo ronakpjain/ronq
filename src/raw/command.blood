@@ -1,0 +1,35 @@
+namespace ronq.raw.command
+
+/// One raw shell command and the ANSI color used for its output prefix.
+pub struct Command {
+    pub text: str,
+    pub color: str,
+}
+
+/// Construct a raw command with its prefix color.
+pub fn Command.new(command: str, color: str) -> Command {
+    Command { text: command.clone(), color: color.clone() }
+}
+
+/// The shell command text.
+pub fn Command.name(command: Command) -> str {
+    command.text.clone()
+}
+
+/// The ANSI color for this command.
+pub fn Command.color(command: Command) -> str {
+    command.color.clone()
+}
+
+/// Spawn `/bin/sh -c <command>` with merged stdout/stderr.
+pub fn Command.spawn(command: Command) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let shell = std.sys.command("/bin/sh")
+    std.sys.arg(mut shell, "-c")
+    std.sys.arg(mut shell, command.text)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Inherit
+    options.stdout = .Capture
+    options.stderr = .MergeStdout
+    options.own_group = false
+    std.sys.spawn_io(shell, options)?
+}

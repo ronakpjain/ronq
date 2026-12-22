@@ -1,0 +1,73 @@
+namespace ronq.core.output_tests
+
+test "format_line builds the colored prefix exactly" {
+    let out = ronq.core.output.format_line("\x1b[32m", "echo hi", b"hello\n")
+    assert out.to_str()? == "\x1b[32m[echo hi]\x1b[0m hello\n"
+    let empty = ronq.core.output.format_line("\x1b[36m", "cmd", b"")
+    assert empty.to_str()? == "\x1b[36m[cmd]\x1b[0m "
+}
+
+test "find_newline locates the first newline" {
+    assert ronq.core.output.find_newline(b"") is .None
+    assert ronq.core.output.find_newline(b"abc") is .None
+    assert ronq.core.output.find_newline(b"\n") is .Some(0u64)
+    assert ronq.core.output.find_newline(b"abc\n") is .Some(3u64)
+    assert ronq.core.output.find_newline(b"a\nb\n") is .Some(1u64)
+}
+
+test "emit_line and emit_error use stdout and stderr" {
+    provide { std.sys.Stdio.Capture } {
+        ronq.core.output.emit_line("\x1b[33m", "demo", b"out\n")
+        assert std.sys.Stdio.Capture.stdout_text()? == "\x1b[33m[demo]\x1b[0m out\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        ronq.core.output.emit_error("\x1b[33m", "demo", "boom")
+        assert std.sys.Stdio.Capture.stderr_text()? == "\x1b[33m[demo]\x1b[0m Error: boom\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "\x1b[33m[demo]\x1b[0m out\n"
+    }
+}
+
+test "LineStream buffers partial lines across chunks" {
+    provide { std.sys.Stdio.Capture } {
+        let stream = ronq.core.output.LineStream.new()
+        stream.feed("\x1b[32m", "multi", b"hel")
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        stream.feed("\x1b[32m", "multi", b"lo\nwor")
+        assert std.sys.Stdio.Capture.stdout_text()? == "\x1b[32m[multi]\x1b[0m hello\n"
+        stream.feed("\x1b[32m", "multi", b"ld\nnext")
+        assert std.sys.Stdio.Capture.stdout_text()? == "\x1b[32m[multi]\x1b[0m hello\n\x1b[32m[multi]\x1b[0m world\n"
+        stream.finish("\x1b[32m", "multi")
+        assert std.sys.Stdio.Capture.stdout_text()? == "\x1b[32m[multi]\x1b[0m hello\n\x1b[32m[multi]\x1b[0m world\n\x1b[32m[multi]\x1b[0m next"
+    }
+}
+
+test "LineStream handles several lines in one chunk including blank and CRLF" {
+    provide { std.sys.Stdio.Capture } {
+        let stream = ronq.core.output.LineStream.new()
+        stream.feed("\x1b[35m", "batch", b"a\r\nb\n\nc")
+        stream.finish("\x1b[35m", "batch")
+        let want = "\x1b[35m[batch]\x1b[0m a\r\n\x1b[35m[batch]\x1b[0m b\n\x1b[35m[batch]\x1b[0m \n\x1b[35m[batch]\x1b[0m c"
+        assert std.sys.Stdio.Capture.stdout_text()? == want
+    }
+}
+
+test "LineStream finish on empty stream writes nothing" {
+    provide { std.sys.Stdio.Capture } {
+        let stream = ronq.core.output.LineStream.new()
+        stream.finish("\x1b[32m", "empty")
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "LineStream preserves raw non-UTF-8 bytes" {
+    provide { std.sys.Stdio.Capture } {
+        let stream = ronq.core.output.LineStream.new()
+        let raw: [u8; 4] = b"a\xffb\n"
+        stream.feed("\x1b[32m", "bin", raw)
+        let bytes = std.sys.Stdio.Capture.stdout_bytes()
+        let want: [u8; 19] = b"\x1b[32m[bin]\x1b[0m a\xffb\n"
+        assert bytes.len() == want.len()
+        for i in 0..want.len() {
+            assert bytes[i] == want[i]
+        }
+    }
+}

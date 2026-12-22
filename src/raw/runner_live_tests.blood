@@ -1,0 +1,33 @@
+namespace ronq.raw.runner_live_tests
+
+test "runner executes commands and prefixes stdout and stderr" {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let runner = ronq.raw.runner.CommandRunner.new()
+        runner.add("echo one; echo two")
+        runner.add("echo three >&2")
+        runner.run_all()
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        let errors = std.sys.Stdio.Capture.stderr_text()?
+        let reset = ronq.core.color.reset()
+        let green = ronq.core.color.get(0u64)
+        let cyan = ronq.core.color.get(1u64)
+        let one = "${green}[echo one; echo two]${reset} one\n"
+        let two = "${green}[echo one; echo two]${reset} two\n"
+        let three = "${cyan}[echo three >&2]${reset} three\n"
+        assert output.contains(one)
+        assert output.contains(two)
+        assert output.contains(three)
+        assert errors == ""
+        assert std.sys.Stdio.Capture.stderr_bytes().len() == 0u64
+    }
+}
+
+test "runner ignores nonzero command exit statuses" {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Clock.Live } {
+        let runner = ronq.raw.runner.CommandRunner.new()
+        runner.add("exit 7")
+        runner.run_all()
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}

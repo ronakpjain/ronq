@@ -1,0 +1,33 @@
+namespace ronq.raw.runner_tests
+
+test "runner starts empty" {
+    let runner = ronq.raw.runner.CommandRunner.new()
+    assert runner.empty()
+    assert runner.size() == 0u64
+}
+
+test "adding commands assigns cycling palette colors" {
+    let runner = ronq.raw.runner.CommandRunner.new()
+    for i in 0..12u64 {
+        let command = "echo "
+        command.push_u64(i)
+        runner.add(command)
+    }
+    assert !runner.empty()
+    assert runner.size() == 12u64
+    for i in 0..12u64 {
+        assert runner.commands[i].name() == "echo ${i}"
+        assert runner.commands[i].color() == ronq.core.color.get(i)
+    }
+    assert runner.commands[10u64].color() == ronq.core.color.get(0u64)
+}
+
+test "runner keeps insertion order" {
+    let runner = ronq.raw.runner.CommandRunner.new()
+    runner.add("first")
+    runner.add("second")
+    runner.add("third")
+    assert runner.commands[0].name() == "first"
+    assert runner.commands[1].name() == "second"
+    assert runner.commands[2].name() == "third"
+}

@@ -1,0 +1,19 @@
+namespace ronq.raw.command_tests
+
+test "command stores its text and color" {
+    let command = ronq.raw.command.Command.new("echo hello", "\x1b[32m")
+    assert command.name() == "echo hello"
+    assert command.color() == "\x1b[32m"
+    assert command.text == "echo hello"
+    assert command.color == "\x1b[32m"
+}
+
+test "command clones input strings" {
+    let text = "echo one"
+    let color = "\x1b[36m"
+    let command = ronq.raw.command.Command.new(text, color)
+    text.push(" changed")
+    color.push(" changed")
+    assert command.name() == "echo one"
+    assert command.color() == "\x1b[36m"
+}

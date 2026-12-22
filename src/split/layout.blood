@@ -1,0 +1,120 @@
+namespace ronq.split.layout
+
+/// Number of panes in split mode.
+pub const PANE_COUNT: u64 = 2u64
+
+/// Screen geometry for two side-by-side panes below an optional header row.
+@derive(Eq, Show)
+pub struct Layout {
+    pub cols: u64,
+    pub rows: u64,
+    pub header_rows: u64,
+    pub pane_rows: u64,
+    pub left_cols: u64,
+    pub right_cols: u64,
+    pub right_col: u64,
+    pub divider_col: Option<u64>,
+}
+
+/// Compute the split layout for a terminal of `cols` by `rows` cells.
+///
+/// A terminal at least 3 rows tall reserves row 0 for the header. A terminal at
+/// least 3 columns wide puts a one-column divider between the panes; width 2
+/// puts them flush together, and width 1 shows only the left pane.
+pub fn compute(cols_in: u64, rows_in: u64) -> Layout {
+    let cols: u64 = std.num.max<u64>(1u64, cols_in)
+    let rows: u64 = std.num.max<u64>(1u64, rows_in)
+    let header_rows: u64 = if rows >= 3u64 { 1u64 } else { 0u64 }
+    let pane_rows: u64 = std.num.max<u64>(1u64, rows - header_rows)
+    if cols >= 3u64 {
+        let divider: u64 = (cols - 1u64) / 2u64
+        let right_cols: u64 = cols - divider - 1u64
+        Layout {
+            cols,
+            rows,
+            header_rows,
+            pane_rows,
+            left_cols: divider,
+            right_cols,
+            right_col: divider + 1u64,
+            divider_col: .Some(divider),
+        }
+    } else if cols == 2u64 {
+        Layout {
+            cols,
+            rows,
+            header_rows,
+            pane_rows,
+            left_cols: 1u64,
+            right_cols: 1u64,
+            right_col: 1u64,
+            divider_col: .None,
+        }
+    } else {
+        Layout {
+            cols,
+            rows,
+            header_rows,
+            pane_rows,
+            left_cols: 1u64,
+            right_cols: 0u64,
+            right_col: 1u64,
+            divider_col: .None,
+        }
+    }
+}
+
+/// Starting column of `pane` (0 = left, 1 = right).
+pub fn pane_col(layout: Layout, pane: u8) -> u64 {
+    if pane == 0u8 { 0u64 } else { layout.right_col }
+}
+
+/// Visible column count of `pane`.
+pub fn pane_cols(layout: Layout, pane: u8) -> u64 {
+    if pane == 0u8 { layout.left_cols } else { layout.right_cols }
+}
+
+/// Terminal column count used for a pane's VT emulator and PTY (minimum 1).
+pub fn pane_term_cols(layout: Layout, pane: u8) -> u64 {
+    std.num.max<u64>(1u64, pane_cols(layout, pane))
+}
+
+/// Terminal row count used for a pane's VT emulator and PTY (minimum 1).
+pub fn pane_term_rows(layout: Layout) -> u64 {
+    std.num.max<u64>(1u64, layout.pane_rows)
+}
+
+/// Whether a cell lies inside the visible screen.
+pub fn contains(layout: Layout, col: u64, row: u64) -> bool {
+    col < layout.cols && row < layout.rows
+}
+
+/// Pane under `col`, or `None` for the divider and out-of-range columns.
+pub fn pane_at_col(layout: Layout, col: u64) -> Option<u8> {
+    if col >= layout.cols {
+        return .None
+    }
+    if col < layout.left_cols {
+        return .Some(0u8)
+    }
+    if layout.divider_col is .Some(divider) && col == divider {
+        return .None
+    }
+    if layout.right_cols > 0u64 && col >= layout.right_col && col < layout.right_col + layout.right_cols {
+        return .Some(1u8)
+    }
+    .None
+}
+
+/// Pane under cell `(col, row)`, or `None` for the divider or outside the screen.
+pub fn pane_at_cell(layout: Layout, col: u64, row: u64) -> Option<u8> {
+    if !contains(layout, col, row) {
+        return .None
+    }
+    pane_at_col(layout, col)
+}
+
+/// The other pane: 0 becomes 1 and any other value becomes 0.
+pub fn other(pane: u8) -> u8 {
+    if pane == 0u8 { 1u8 } else { 0u8 }
+}

@@ -1,0 +1,225 @@
+namespace ronq.split.input
+
+/// Ctrl-] (0x1D) switches focus and is not sent to the focused child.
+pub fn is_switch_key(ev: terminal.Event) -> bool {
+    match ev {
+        terminal.Event.Key { code, mods, kind, key, us_key: _ } => {
+            if kind == terminal.KEY_RELEASE {
+                return false
+            }
+            if (mods & terminal.MOD_CTRL) == 0u8 {
+                return false
+            }
+            let chord_mods: u8 = terminal.MOD_ALT | terminal.MOD_SUPER
+            if (mods & chord_mods) != 0u8 {
+                return false
+            }
+            code == 93u32 || key == 93u32
+        },
+        _ => false,
+    }
+}
+
+/// Whether `ev` is a left-button press that can select a pane.
+pub fn is_left_press(ev: terminal.Event) -> bool {
+    match ev {
+        terminal.Event.Mouse { kind, button, .. } => kind == terminal.MOUSE_PRESS && button == 0u8,
+        _ => false,
+    }
+}
+
+/// Column under a mouse event, or `None` for non-mouse events.
+pub fn event_col(ev: terminal.Event) -> Option<u64> {
+    match ev {
+        terminal.Event.Mouse { col, .. } => .Some(col.to_u64()),
+        _ => .None,
+    }
+}
+
+/// Row under a mouse event, or `None` for non-mouse events.
+pub fn event_row(ev: terminal.Event) -> Option<u64> {
+    match ev {
+        terminal.Event.Mouse { row, .. } => .Some(row.to_u64()),
+        _ => .None,
+    }
+}
+
+priv fn key_action(kind: u8) -> vt.KeyAction {
+    if kind == terminal.KEY_RELEASE {
+        .Release
+    } else if kind == terminal.KEY_REPEAT {
+        .Repeat
+    } else {
+        .Press
+    }
+}
+
+priv fn key_mods(mods: u8) -> vt.KeyMods {
+    vt.KeyMods.from_ui_bits(mods)
+}
+
+priv fn is_unicode_scalar(code: u32) -> bool {
+    code <= 0x10FFFFu32 && !(code >= 0xD800u32 && code <= 0xDFFFu32)
+}
+
+/// Map a decoded host key onto the VT key vocabulary used to encode child input.
+pub fn vt_key(code: u32) -> Option<vt.Key> {
+    if code == terminal.KEY_ESCAPE {
+        .Some(vt.Key.Escape)
+    } else if code == terminal.KEY_ENTER {
+        .Some(vt.Key.Enter)
+    } else if code == terminal.KEY_TAB {
+        .Some(vt.Key.Tab)
+    } else if code == terminal.KEY_BACKSPACE {
+        .Some(vt.Key.Backspace)
+    } else if code == terminal.KEY_INSERT {
+        .Some(vt.Key.Insert)
+    } else if code == terminal.KEY_DELETE {
+        .Some(vt.Key.Delete)
+    } else if code == terminal.KEY_LEFT {
+        .Some(vt.Key.Left)
+    } else if code == terminal.KEY_RIGHT {
+        .Some(vt.Key.Right)
+    } else if code == terminal.KEY_UP {
+        .Some(vt.Key.Up)
+    } else if code == terminal.KEY_DOWN {
+        .Some(vt.Key.Down)
+    } else if code == terminal.KEY_PAGE_UP {
+        .Some(vt.Key.PageUp)
+    } else if code == terminal.KEY_PAGE_DOWN {
+        .Some(vt.Key.PageDown)
+    } else if code == terminal.KEY_HOME {
+        .Some(vt.Key.Home)
+    } else if code == terminal.KEY_END {
+        .Some(vt.Key.End)
+    } else if code >= terminal.KEY_F1 && code <= terminal.KEY_F1 + 34u32 {
+        .Some(vt.Key.F((code - terminal.KEY_F1 + 1u32).to_u8()))
+    } else if code >= 32u32 && is_unicode_scalar(code) {
+        .Some(vt.Key.Char(code))
+    } else {
+        .None
+    }
+}
+
+/// Convert a decoded host key event into a VT key event for a child PTY.
+pub fn key_event(ev: terminal.Event) -> Option<vt.KeyEvent> {
+    match ev {
+        terminal.Event.Key { code, mods, kind, key: _, us_key } => {
+            let mapped: vt.Key = match vt_key(code) {
+                .Some(value) => value,
+                .None => return .None,
+            }
+            let vmods: vt.KeyMods = key_mods(mods)
+            let plain_text: bool = !vmods.ctrl && !vmods.alt && !vmods.super_key && !vmods.caps_lock && !vmods.num_lock
+            let text: str = match mapped {
+                vt.Key.Char(cp) => if plain_text {
+                    let out = std.text.from_scalar(cp)
+                    out
+                } else {
+                    ""
+                },
+                _ => "",
+            }
+            let shifted: Option<u32> = if vmods.shift {
+                match mapped {
+                    vt.Key.Char(cp) if cp >= 97u32 && cp <= 122u32 => .Some(cp - 32u32),
+                    _ => .None,
+                }
+            } else {
+                .None
+            }
+            let base: Option<u32> = match us_key {
+                .Some(value) if is_unicode_scalar(value) => .Some(value),
+                _ => .None,
+            }
+            Option<vt.KeyEvent>.Some(vt.KeyEvent {
+                key: mapped,
+                mods: vmods,
+                action: key_action(kind),
+                text,
+                shifted_key: shifted,
+                base_layout_key: base,
+            })
+        },
+        _ => .None,
+    }
+}
+
+/// Encode a decoded host key event for the focused pane's current terminal modes.
+pub fn encode_key(pane_term: vt.Terminal, ev: terminal.Event) -> Option<std.bytes.Bytes> {
+    let mapped: vt.KeyEvent = match key_event(ev) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    let bytes: std.bytes.Bytes = vt.Terminal.encode_key(pane_term, mapped, .None)
+    Option<std.bytes.Bytes>.Some(bytes)
+}
+
+/// Encode pasted text for the focused pane (honoring its bracketed-paste mode).
+pub fn encode_paste(pane_term: vt.Terminal, text: str) -> std.bytes.Bytes {
+    vt.Terminal.encode_paste(pane_term, text)
+}
+
+priv fn mouse_button(button: u8) -> vt.MouseButton {
+    if button == 0u8 {
+        .Left
+    } else if button == 1u8 {
+        .Middle
+    } else if button == 2u8 {
+        .Right
+    } else if button >= 4u8 {
+        .Extra(button - 4u8)
+    } else {
+        .None
+    }
+}
+
+/// Translate a host mouse event into a child mouse event localized to `(local_col, local_row)`.
+pub fn mouse_event(ev: terminal.Event, local_col: u64, local_row: u64) -> Option<vt.MouseEvent> {
+    match ev {
+        terminal.Event.Mouse { kind, button, mods, .. } => {
+            let button_v: vt.MouseButton = if kind == terminal.MOUSE_SCROLL_UP {
+                .WheelUp
+            } else if kind == terminal.MOUSE_SCROLL_DOWN {
+                .WheelDown
+            } else if kind == terminal.MOUSE_SCROLL_LEFT {
+                .WheelLeft
+            } else if kind == terminal.MOUSE_SCROLL_RIGHT {
+                .WheelRight
+            } else if kind == terminal.MOUSE_MOVE {
+                .None
+            } else {
+                mouse_button(button)
+            }
+            let action: vt.MouseAction = if kind == terminal.MOUSE_RELEASE {
+                .Release
+            } else if kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_MOVE {
+                .Move
+            } else {
+                .Press
+            }
+            Option<vt.MouseEvent>.Some(vt.MouseEvent {
+                button: button_v,
+                action,
+                mods: vt.KeyMods.from_ui_bits(mods),
+                col: local_col,
+                row: local_row,
+                px_x: 0u32,
+                px_y: 0u32,
+            })
+        },
+        _ => .None,
+    }
+}
+
+/// Encode a localized mouse event for a child only when that child enabled mouse tracking.
+pub fn encode_mouse(pane_term: vt.Terminal, ev: vt.MouseEvent) -> Option<std.bytes.Bytes> {
+    if vt.Terminal.modes(pane_term).mouse_tracking is .None {
+        return .None
+    }
+    let bytes: std.bytes.Bytes = vt.Terminal.encode_mouse(pane_term, ev)
+    if bytes.len() == 0u64 {
+        return .None
+    }
+    Option<std.bytes.Bytes>.Some(bytes)
+}

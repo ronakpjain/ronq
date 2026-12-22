@@ -1,0 +1,98 @@
+namespace ronq.split.input_tests
+
+priv fn key_ev(code: u32, mods: u8) -> terminal.Event {
+    terminal.Event.Key { code, mods, kind: terminal.KEY_PRESS, key: code, us_key: .None }
+}
+
+test "Ctrl-] press and repeat switch, release and other chords do not" {
+    assert ronq.split.input.is_switch_key(key_ev(93u32, terminal.MOD_CTRL))
+    assert ronq.split.input.is_switch_key(terminal.Event.Key {
+        code: 93u32,
+        mods: terminal.MOD_CTRL,
+        kind: terminal.KEY_REPEAT,
+        key: 93u32,
+        us_key: .None,
+    })
+    assert !ronq.split.input.is_switch_key(terminal.Event.Key {
+        code: 93u32,
+        mods: terminal.MOD_CTRL,
+        kind: terminal.KEY_RELEASE,
+        key: 93u32,
+        us_key: .None,
+    })
+    assert !ronq.split.input.is_switch_key(key_ev(93u32, 0u8))
+    assert !ronq.split.input.is_switch_key(key_ev(93u32, terminal.MOD_CTRL | terminal.MOD_ALT))
+    assert !ronq.split.input.is_switch_key(key_ev(99u32, terminal.MOD_CTRL))
+    assert !ronq.split.input.is_switch_key(terminal.Event.Focus { gained: true })
+}
+
+test "Ctrl-C encodes as the raw interrupt byte for a legacy child" {
+    let t = vt.Terminal.new(24u64, 80u64)
+    let encoded = ronq.split.input.encode_key(t, key_ev(99u32, terminal.MOD_CTRL)) ?? return
+    assert std.bytes.eq(encoded.view_of(), b"\x03")
+}
+
+test "printable, escaped and function keys map to VT keys" {
+    let plain = ronq.split.input.key_event(key_ev(97u32, 0u8))
+    assert plain is .Some(vt.KeyEvent { key: vt.Key.Char(97u32), mods: _, action: vt.KeyAction.Press, text: "a", shifted_key: _, base_layout_key: _ })
+    let upper = ronq.split.input.key_event(terminal.Event.Key {
+        code: 65u32,
+        mods: 0u8,
+        kind: terminal.KEY_PRESS,
+        key: 97u32,
+        us_key: .None,
+    })
+    assert upper is .Some(vt.KeyEvent { key: vt.Key.Char(65u32), mods: _, action: vt.KeyAction.Press, text: "A", shifted_key: _, base_layout_key: _ })
+    let up = ronq.split.input.key_event(terminal.Event.Key {
+        code: terminal.KEY_UP,
+        mods: terminal.MOD_CTRL,
+        kind: terminal.KEY_PRESS,
+        key: terminal.KEY_UP,
+        us_key: .None,
+    })
+    assert up is .Some(vt.KeyEvent { key: vt.Key.Up, mods: _, action: vt.KeyAction.Press, text: "", shifted_key: _, base_layout_key: _ })
+    let f5 = ronq.split.input.vt_key(terminal.KEY_F1 + 4u32)
+    assert f5 == .Some(vt.Key.F(5u8))
+    assert ronq.split.input.vt_key(0u32) is .None
+    assert ronq.split.input.vt_key(0xD800u32) is .None
+    let term = vt.Terminal.new(24u64, 80u64)
+    let esc = ronq.split.input.encode_key(term, terminal.Event.Key {
+        code: terminal.KEY_ESCAPE,
+        mods: 0u8,
+        kind: terminal.KEY_PRESS,
+        key: terminal.KEY_ESCAPE,
+        us_key: .None,
+    })
+    assert esc is .Some(bytes) && std.bytes.eq(bytes.view_of(), b"\x1b")
+}
+
+test "paste wraps only when the child enabled bracketed paste" {
+    let t = vt.Terminal.new(24u64, 80u64)
+    let plain = ronq.split.input.encode_paste(t, "hi\nthere")
+    assert std.bytes.eq(plain.view_of(), b"hi\rthere")
+    t.feed_str("\x1b[?2004h")
+    let wrapped = ronq.split.input.encode_paste(t, "hi")
+    assert std.bytes.eq(wrapped.view_of(), b"\x1b[200~hi\x1b[201~")
+}
+
+test "mouse events identify panes and encode only for tracking children" {
+    let l = ronq.split.layout.compute(80u64, 24u64)
+    let press = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0u8, col: 55u32, row: 5u32, mods: 0u8 }
+    assert ronq.split.input.is_left_press(press)
+    assert ronq.split.input.event_col(press) == .Some(55u64)
+    assert ronq.split.input.event_row(press) == .Some(5u64)
+    let hit = ronq.split.layout.pane_at_cell(l, 55u64, 5u64)
+    assert hit == .Some(1u8)
+    let local_col = 55u64 - ronq.split.layout.pane_col(l, 1u8)
+    let mev = ronq.split.input.mouse_event(press, local_col, 4u64)
+    assert mev is .Some(vt.MouseEvent { button: vt.MouseButton.Left, action: vt.MouseAction.Press, mods: _, col: 15u64, row: 4u64, px_x: 0u32, px_y: 0u32 })
+    let t = vt.Terminal.new(24u64, 80u64)
+    assert ronq.split.input.encode_mouse(t, mev ?? vt.MouseEvent { button: .None, col: 0u64, row: 0u64 }) is .None
+    t.feed_str("\x1b[?1000h\x1b[?1006h")
+    let enc = ronq.split.input.encode_mouse(t, mev ?? vt.MouseEvent { button: .None, col: 0u64, row: 0u64 })
+    assert enc is .Some(bytes) && std.bytes.eq(bytes.view_of(), b"\x1b[<0;16;5M")
+    let wheel = terminal.Event.Mouse { kind: terminal.MOUSE_SCROLL_UP, button: 0u8, col: 0u32, row: 2u32, mods: 0u8 }
+    let wev = ronq.split.input.mouse_event(wheel, 25u64, 1u64)
+    assert wev is .Some(vt.MouseEvent { button: vt.MouseButton.WheelUp, action: vt.MouseAction.Press, mods: _, col: 25u64, row: 1u64, px_x: 0u32, px_y: 0u32 })
+    assert !ronq.split.input.is_left_press(terminal.Event.Focus { gained: false })
+}

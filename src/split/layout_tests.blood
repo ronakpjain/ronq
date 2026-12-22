@@ -1,0 +1,41 @@
+namespace ronq.split.layout_tests
+
+test "layout splits wide screens evenly with header and divider" {
+    let l = ronq.split.layout.compute(80u64, 24u64)
+    assert l.header_rows == 1u64 && l.pane_rows == 23u64
+    assert l.left_cols == 39u64 && l.right_cols == 40u64
+    assert l.divider_col == .Some(39u64) && l.right_col == 40u64
+    assert ronq.split.layout.pane_term_cols(l, 0u8) == 39u64
+    assert ronq.split.layout.pane_term_cols(l, 1u8) == 40u64
+    assert ronq.split.layout.pane_term_rows(l) == 23u64
+}
+
+test "layout handles narrow and short terminals without zero-size panes" {
+    let two = ronq.split.layout.compute(2u64, 2u64)
+    assert two.header_rows == 0u64 && two.pane_rows == 2u64
+    assert two.left_cols == 1u64 && two.right_cols == 1u64 && two.divider_col is .None
+    let one = ronq.split.layout.compute(1u64, 1u64)
+    assert one.cols == 1u64 && one.left_cols == 1u64 && one.right_cols == 0u64
+    assert ronq.split.layout.pane_term_cols(one, 1u8) == 1u64
+    let odd = ronq.split.layout.compute(5u64, 3u64)
+    assert odd.left_cols == 2u64 && odd.right_cols == 2u64 && odd.divider_col == .Some(2u64)
+}
+
+test "pane_at_cell maps columns to panes and rejects divider and outside" {
+    let l = ronq.split.layout.compute(10u64, 5u64)
+    assert ronq.split.layout.pane_at_col(l, 0u64) == .Some(0u8)
+    assert ronq.split.layout.pane_at_col(l, l.left_cols - 1u64) == .Some(0u8)
+    assert ronq.split.layout.pane_at_col(l, l.left_cols) is .None
+    assert ronq.split.layout.pane_at_col(l, l.right_col) == .Some(1u8)
+    assert ronq.split.layout.pane_at_col(l, l.cols - 1u64) == .Some(1u8)
+    assert ronq.split.layout.pane_at_col(l, l.cols) is .None
+    assert ronq.split.layout.pane_at_cell(l, 1u64, 4u64) == .Some(0u8)
+    assert ronq.split.layout.pane_at_cell(l, 1u64, 5u64) is .None
+    assert ronq.split.layout.pane_at_col(l, l.divider_col ?? 0u64) is .None
+}
+
+test "other alternates the two panes" {
+    assert ronq.split.layout.other(0u8) == 1u8
+    assert ronq.split.layout.other(1u8) == 0u8
+    assert ronq.split.layout.other(7u8) == 0u8
+}

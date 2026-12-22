@@ -251,6 +251,41 @@ strip_ansi "$TMP_ROOT/out" >"$TMP_ROOT/plain"
 assert_contains "first bg label" "$TMP_ROOT/plain" "[bg:multi#1] one"
 assert_contains "second bg label" "$TMP_ROOT/plain" "[bg:multi#2] two"
 
+# 5b. bg_names overrides the default background labels. The fg waits for both
+# bg markers instead of relying on a fixed sleep.
+CASE="$TMP_ROOT/config-bg-names"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.labels]
+bg = ["echo api-out; touch api-done", "echo web-out; touch web-done"]
+bg_names = ["api", "web"]
+fg = "i=0; while [ $i -lt 100 ]; do [ -e api-done ] && [ -e web-done ] && break; sleep 0.02; i=$((i+1)); done"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" labels
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "bg_names config exits 0" 0 "$?"
+strip_ansi "$TMP_ROOT/out" >"$TMP_ROOT/plain"
+assert_contains "first named bg label" "$TMP_ROOT/plain" "[bg:api] api-out"
+assert_contains "second named bg label" "$TMP_ROOT/plain" "[bg:web] web-out"
+
+# 5c. Duplicate bg_names labels are rejected.
+CASE="$TMP_ROOT/config-bg-names-duplicate"
+mkdir -p "$CASE"
+cat >"$CASE/ronq.toml" <<'EOF'
+[configs.bad]
+bg = ["true", "true"]
+bg_names = ["api", "api"]
+fg = "true"
+EOF
+(
+    cd "$CASE" || exit 1
+    "$BIN" bad
+) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+assert_eq "duplicate bg_names exits 1" 1 "$?"
+assert_contains "duplicate bg_names reports label" "$TMP_ROOT/err" "config 'bad' has duplicate 'bg_names' label 'api'"
+
 # 6. Single argument matching a config name uses the config; otherwise raw.
 CASE="$TMP_ROOT/selection"
 mkdir -p "$CASE"

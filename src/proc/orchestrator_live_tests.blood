@@ -9,7 +9,7 @@ test "run_config propagates the foreground exit status" {
         std.sys.Env.Test,
         ronq.proc.signals.CProc,
     } {
-        let cfg = ronq.config.types.NamedConfig { bg: [], fg: "exit 7" }
+        let cfg = ronq.config.types.NamedConfig { bg: [], bg_names: [], fg: "exit 7" }
         let result = ronq.proc.orchestrator.run_config("demo", cfg)
         assert result.ok() is .Some(7u8)
         assert std.sys.Stdio.Capture.stdout_text()? == ""
@@ -26,7 +26,7 @@ test "run_config maps a signaled foreground to 128 plus signal" {
         std.sys.Env.Test,
         ronq.proc.signals.CProc,
     } {
-        let cfg = ronq.config.types.NamedConfig { bg: [], fg: r"kill -TERM $$" }
+        let cfg = ronq.config.types.NamedConfig { bg: [], bg_names: [], fg: r"kill -TERM $$" }
         let result = ronq.proc.orchestrator.run_config("sig", cfg)
         assert result.ok() is .Some(143u8)
     }
@@ -43,6 +43,7 @@ test "run_config terminates background groups when foreground exits" {
     } {
         let cfg = ronq.config.types.NamedConfig {
             bg: ["echo bg-out; sleep 30"],
+            bg_names: [],
             fg: "sleep 0.2",
         }
         let timer = std.time.Timer.start()
@@ -53,5 +54,29 @@ test "run_config terminates background groups when foreground exits" {
         let reset = ronq.core.color.reset()
         let green = ronq.core.color.get(0u64)
         assert output.contains("${green}[bg:cleanup]${reset} bg-out\n")
+    }
+}
+
+test "run_config uses bg_names labels for background output" {
+    provide {
+        std.sys.SystemProcess,
+        std.sys.Signals.Live,
+        std.sys.Clock.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        ronq.proc.signals.CProc,
+    } {
+        let cfg = ronq.config.types.NamedConfig {
+            bg: ["echo api-out; sleep 30", "echo web-out; sleep 30"],
+            bg_names: ["api", "web"],
+            fg: "sleep 0.2",
+        }
+        let result = ronq.proc.orchestrator.run_config("cleanup", cfg)
+        assert result.ok() is .Some(0u8)
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        let reset = ronq.core.color.reset()
+        let green = ronq.core.color.get(0u64)
+        assert output.contains("${green}[bg:api]${reset} api-out\n")
+        assert output.contains("${green}[bg:web]${reset} web-out\n")
     }
 }

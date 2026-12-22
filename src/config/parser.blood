@@ -161,12 +161,37 @@ pub fn parse_toml_string_list(value: str, line_number: u64) -> Result<Vec<str>, 
 
 struct PartialConfig {
     bg: Vec<str>,
+    bg_names: Vec<str>,
+    bg_names_set: bool,
     fg: Option<str>,
 }
 
 struct PartialEntry {
     name: str,
     config: PartialConfig,
+}
+
+fn is_safe_bg_name(label: str) -> bool {
+    if label.is_empty() {
+        return false
+    }
+    let lower_a: u8 = 'a'
+    let lower_z: u8 = 'z'
+    let upper_a: u8 = 'A'
+    let upper_z: u8 = 'Z'
+    let zero: u8 = '0'
+    let nine: u8 = '9'
+    let underscore: u8 = '_'
+    let dash: u8 = '-'
+    for i in 0..label.len() {
+        let c = label.byte(i)
+        let alpha = (c >= lower_a && c <= lower_z) || (c >= upper_a && c <= upper_z)
+        let digit = c >= zero && c <= nine
+        if !(alpha || digit || c == underscore || c == dash) {
+            return false
+        }
+    }
+    true
 }
 
 fn find_entry(entries: Vec<PartialEntry>, name: str) -> Option<u64> {
@@ -214,7 +239,12 @@ pub fn parse_configs_text(text: str) -> Result<ronq.config.types.ConfigMap, str>
                 .None => {
                     entries.push(PartialEntry {
                         name,
-                        config: PartialConfig { bg: Vec.new(), fg: .None },
+                        config: PartialConfig {
+                            bg: Vec.new(),
+                            bg_names: Vec.new(),
+                            bg_names_set: false,
+                            fg: .None,
+                        },
                     })
                     current = .Some(entries.len() - 1)
                 },
@@ -244,6 +274,19 @@ pub fn parse_configs_text(text: str) -> Result<ronq.config.types.ConfigMap, str>
             for value in move values {
                 entries[index].config.bg.push(move value)
             }
+        } else if key == "bg_names" {
+            let bracket: u8 = '['
+            if value_text.is_empty() || value_text.byte(0) != bracket {
+                return .Err("ronq.toml:${line_number}: expected array for 'bg_names'")
+            }
+            let values = match parse_toml_string_list(value_text, line_number) {
+                .Ok(values) => values,
+                .Err(message) => return .Err(message),
+            }
+            entries[index].config.bg_names_set = true
+            for value in move values {
+                entries[index].config.bg_names.push(move value)
+            }
         } else if key == "fg" {
             let value = match parse_toml_string(value_text, line_number) {
                 .Ok(value) => value,
@@ -251,7 +294,7 @@ pub fn parse_configs_text(text: str) -> Result<ronq.config.types.ConfigMap, str>
             }
             entries[index].config.fg = .Some(value)
         } else {
-            return .Err("ronq.toml:${line_number}: unsupported key '$key' (allowed: bg, fg)")
+            return .Err("ronq.toml:${line_number}: unsupported key '$key' (allowed: bg, bg_names, fg)")
         }
     }
 
@@ -269,9 +312,34 @@ pub fn parse_configs_text(text: str) -> Result<ronq.config.types.ConfigMap, str>
                 return .Err("ronq.toml: config '${entry.name}' has empty 'bg'")
             }
         }
+        let bg_name_count = entry.config.bg_names.len()
+        if entry.config.bg_names_set {
+            if bg_name_count != entry.config.bg.len() {
+                let expected = ""
+                std.text.push_u64(mut expected, entry.config.bg.len())
+                let actual = ""
+                std.text.push_u64(mut actual, bg_name_count)
+                return .Err("ronq.toml: config '${entry.name}' has $actual 'bg_names' entries for $expected 'bg' commands")
+            }
+            for label in entry.config.bg_names {
+                if label.is_empty() {
+                    return .Err("ronq.toml: config '${entry.name}' has empty 'bg_names' entry")
+                }
+                if !is_safe_bg_name(label) {
+                    return .Err("ronq.toml: config '${entry.name}' has unsafe 'bg_names' label '$label' (allowed: letters, digits, '_', '-')")
+                }
+            }
+            for i in 0..bg_name_count {
+                for j in i + 1..bg_name_count {
+                    if entry.config.bg_names[i] == entry.config.bg_names[j] {
+                        return .Err("ronq.toml: config '${entry.name}' has duplicate 'bg_names' label '${entry.config.bg_names[i]}'")
+                    }
+                }
+            }
+        }
         configs.entries.push(ronq.config.types.ConfigEntry {
             name: entry.name,
-            config: ronq.config.types.NamedConfig { bg: entry.config.bg, fg },
+            config: ronq.config.types.NamedConfig { bg: entry.config.bg, bg_names: entry.config.bg_names, fg },
         })
     }
 

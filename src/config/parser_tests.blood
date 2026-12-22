@@ -104,7 +104,7 @@ test "parse_configs_text parses a single config with comments" {
     assert configs.len() == 1u64
     assert configs.contains("demo")
     assert !configs.contains("other")
-    let config = configs.lookup("demo") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+    let config = configs.lookup("demo") ?? ronq.config.types.NamedConfig { bg: [], bg_names: [], fg: "" }
     assert config.fg == "echo fg-out"
     assert config.bg.len() == 1u64
     assert config.bg[0] == "echo bg-out; echo bg-err >&2"
@@ -117,7 +117,7 @@ test "parse_configs_text handles arrays, escapes, and repeated keys" {
         bg = "echo three"
         fg = "echo fg\\nline"
     """)
-    let config = configs.lookup("multi") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+    let config = configs.lookup("multi") ?? ronq.config.types.NamedConfig { bg: [], bg_names: [], fg: "" }
     assert config.bg.len() == 4u64
     assert config.bg[0] == "echo one"
     assert config.bg[1] == "echo \"two\""
@@ -139,13 +139,13 @@ test "parse_configs_text merges duplicate sections and trims section names" {
         bg = ["bg-two", "bg-three"]
     """)
     assert configs.len() == 2u64
-    let dev = configs.lookup("dev") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+    let dev = configs.lookup("dev") ?? ronq.config.types.NamedConfig { bg: [], bg_names: [], fg: "" }
     assert dev.fg == "fg-one"
     assert dev.bg.len() == 3u64
     assert dev.bg[0] == "bg-one"
     assert dev.bg[1] == "bg-two"
     assert dev.bg[2] == "bg-three"
-    let other = configs.lookup("other") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+    let other = configs.lookup("other") ?? ronq.config.types.NamedConfig { bg: [], bg_names: [], fg: "" }
     assert other.fg == "other-fg"
     assert other.bg.len() == 0u64
 }
@@ -161,7 +161,7 @@ test "parse_configs_text rejects keys outside configs and missing equals" {
     assert parse_err("fg = \"true\"\n") == "ronq.toml:1: key/value outside [configs.<name>] section"
     assert parse_err("\n# comment\nfg = \"true\"\n") == "ronq.toml:3: key/value outside [configs.<name>] section"
     assert parse_err("[configs.x]\nfg \"true\"\n") == "ronq.toml:2: expected key = value"
-    assert parse_err("[configs.x]\nfg = \"true\"\nbad = 1\n") == "ronq.toml:3: unsupported key 'bad' (allowed: bg, fg)"
+    assert parse_err("[configs.x]\nfg = \"true\"\nbad = 1\n") == "ronq.toml:3: unsupported key 'bad' (allowed: bg, bg_names, fg)"
 }
 
 test "parse_configs_text validates required fg and non-empty bg" {
@@ -172,8 +172,65 @@ test "parse_configs_text validates required fg and non-empty bg" {
     assert parse_err("[configs.x]\nbg = [\"ok\", \"\"]\nfg = \"true\"\n") == "ronq.toml: config 'x' has empty 'bg'"
 }
 
+test "parse_configs_text parses bg_names and merges repeated entries" {
+    let configs = parse_ok("""
+        [configs.full]
+        bg = ["echo api", "echo web"]
+        bg_names = ["api-v1_2", "WEB"]
+        fg = "true"
+    """)
+    let full = configs.lookup("full") ?? ronq.config.types.NamedConfig { bg: [], bg_names: [], fg: "" }
+    assert full.bg_names.len() == 2u64
+    assert full.bg_names[0] == "api-v1_2"
+    assert full.bg_names[1] == "WEB"
+
+    let merged = parse_ok("""
+        [configs.dev]
+        bg = "one"
+        bg_names = ["api"]
+        fg = "true"
+        [configs.dev]
+        bg = "two"
+        bg_names = ["web"]
+    """)
+    let dev = merged.lookup("dev") ?? ronq.config.types.NamedConfig { bg: [], bg_names: [], fg: "" }
+    assert dev.bg.len() == 2u64
+    assert dev.bg_names.len() == 2u64
+    assert dev.bg_names[0] == "api"
+    assert dev.bg_names[1] == "web"
+}
+
+test "parse_configs_text keeps bg_names empty when omitted" {
+    let configs = parse_ok("[configs.plain]\nbg = [\"one\", \"two\"]\nfg = \"true\"\n")
+    let config = configs.lookup("plain") ?? ronq.config.types.NamedConfig { bg: [], bg_names: [], fg: "" }
+    assert config.bg.len() == 2u64
+    assert config.bg_names.len() == 0u64
+}
+
+test "parse_configs_text rejects bg_names length mismatches and non-arrays" {
+    assert parse_err("[configs.x]\nbg = [\"a\", \"b\"]\nbg_names = [\"api\"]\nfg = \"true\"\n") == "ronq.toml: config 'x' has 1 'bg_names' entries for 2 'bg' commands"
+    assert parse_err("[configs.x]\nbg = \"a\"\nbg_names = [\"api\", \"web\"]\nfg = \"true\"\n") == "ronq.toml: config 'x' has 2 'bg_names' entries for 1 'bg' commands"
+    assert parse_err("[configs.x]\nbg = \"a\"\nbg_names = []\nfg = \"true\"\n") == "ronq.toml: config 'x' has 0 'bg_names' entries for 1 'bg' commands"
+    assert parse_err("[configs.x]\nbg_names = [\"api\"]\nfg = \"true\"\n") == "ronq.toml: config 'x' has 1 'bg_names' entries for 0 'bg' commands"
+    assert parse_err("[configs.x]\nbg = \"a\"\nbg_names = \"api\"\nfg = \"true\"\n") == "ronq.toml:3: expected array for 'bg_names'"
+}
+
+test "parse_configs_text accepts an empty bg_names array when bg is empty" {
+    let configs = parse_ok("[configs.x]\nbg_names = []\nfg = \"true\"\n")
+    let config = configs.lookup("x") ?? ronq.config.types.NamedConfig { bg: [], bg_names: [], fg: "" }
+    assert config.bg_names.len() == 0u64
+}
+
+test "parse_configs_text rejects empty, unsafe, and duplicate bg_names" {
+    assert parse_err("[configs.x]\nbg = \"a\"\nbg_names = [\"\"]\nfg = \"true\"\n") == "ronq.toml: config 'x' has empty 'bg_names' entry"
+    assert parse_err("[configs.x]\nbg = \"a\"\nbg_names = [\" \"]\nfg = \"true\"\n") == "ronq.toml: config 'x' has unsafe 'bg_names' label ' ' (allowed: letters, digits, '_', '-')"
+    assert parse_err("[configs.x]\nbg = \"a\"\nbg_names = [\"api/web\"]\nfg = \"true\"\n") == "ronq.toml: config 'x' has unsafe 'bg_names' label 'api/web' (allowed: letters, digits, '_', '-')"
+    assert parse_err("[configs.x]\nbg = \"a\"\nbg_names = [\"api]\"]\nfg = \"true\"\n") == "ronq.toml: config 'x' has unsafe 'bg_names' label 'api]' (allowed: letters, digits, '_', '-')"
+    assert parse_err("[configs.x]\nbg = [\"a\", \"b\"]\nbg_names = [\"api\", \"api\"]\nfg = \"true\"\n") == "ronq.toml: config 'x' has duplicate 'bg_names' label 'api'"
+}
+
 test "parse_configs_text reports line number through comments and blanks" {
-    assert parse_err("# line 1\n\n[configs.x]\nfg = \"true\"\nbad = oops\n") == "ronq.toml:5: unsupported key 'bad' (allowed: bg, fg)"
+    assert parse_err("# line 1\n\n[configs.x]\nfg = \"true\"\nbad = oops\n") == "ronq.toml:5: unsupported key 'bad' (allowed: bg, bg_names, fg)"
     assert parse_err("[configs.x]\nbg = [\"a\", ]\nfg = \"true\"\n") == "ronq.toml:2: empty array element"
     assert parse_err("[configs.x]\nfg = \"bad\\z\"\n") == "ronq.toml:2: unsupported escape sequence \\z"
 }
@@ -200,7 +257,7 @@ test "load_configs_from_file reads a file through the filesystem service" {
             },
         }
         assert configs.len() == 1u64
-        let config = configs.lookup("loaded") ?? ronq.config.types.NamedConfig { bg: [], fg: "" }
+        let config = configs.lookup("loaded") ?? ronq.config.types.NamedConfig { bg: [], bg_names: [], fg: "" }
         assert config.fg == "fg"
         assert config.bg[0] == "bg"
     }

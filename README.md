@@ -73,7 +73,7 @@ bg: python3 -m http.server
 ```
 
 `--dry-run` rejects missing operands (including `--dry-run --`) and still
-reports missing or invalid config files and parse errors. It combines with `--`
+reports parse errors for a single operand. It combines with `--`
 to preview literal raw operands (`--dry-run -- demo` prints `raw: demo` even
 when a config named `demo` exists). `--` with no operands is rejected as
 missing arguments.
@@ -101,6 +101,24 @@ operands is rejected.
 | Repeated flags before first operand | Accepted; flag remains set |
 | Options after first operand | Preserved as literal command arguments |
 | `--` with no operands | Error (missing arguments), exit 1 |
+
+### Background labels
+
+`bg_names` is optional and customizes the `<name>` in each background prefix:
+
+```toml
+[configs.dev]
+bg = ["python3 -m http.server", "npm run watch:css"]
+bg_names = ["api", "web"]
+fg = "npm run dev"
+```
+
+It must be an array with the same length as `bg`. Each label must be nonempty,
+unique within the config, and contain only ASCII letters, digits, `_`, or `-`.
+Without `bg_names`, a single background command uses `[bg:<config>]` and
+multiple commands use `[bg:<config>#1]`, `[bg:<config>#2]`, and so on. With
+`bg_names`, output uses `[bg:<label>]` instead, such as `[bg:api]` and
+`[bg:web]` above.
 
 ## Install from a release
 

@@ -11,6 +11,7 @@ pub enum RunMode {
 /// One foreground command and any background commands run alongside it.
 pub struct NamedConfig {
     pub bg: Vec<str>,
+    pub bg_names: Vec<str>,
     pub fg: str,
 }
 

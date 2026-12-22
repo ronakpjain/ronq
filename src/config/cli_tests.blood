@@ -65,7 +65,7 @@ test "resolve_cli_with propagates config parse errors even for unmatched names" 
     }
     let bad_key = ronq.config.cli.resolve_cli_with(["ronq", "x"], .Some("[configs.x]\nfg = \"true\"\nbad = 1\n"))
     match bad_key {
-        .Error { message } => assert message == "ronq.toml:3: unsupported key 'bad' (allowed: bg, fg)",
+        .Error { message } => assert message == "ronq.toml:3: unsupported key 'bad' (allowed: bg, bg_names, fg)",
         _ => assert false,
     }
 }

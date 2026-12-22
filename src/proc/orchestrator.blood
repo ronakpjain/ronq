@@ -114,7 +114,11 @@ pub fn run_config(
         }
         children.push_linear(move child)
         let label = "bg:"
-        label.push(ronq.proc.spawn.background_label(config_name, i, total_bg))
+        if cfg.bg_names.len() > 0u64 && cfg.bg_names.len() == total_bg {
+            label.push(cfg.bg_names[i])
+        } else {
+            label.push(ronq.proc.spawn.background_label(config_name, i, total_bg))
+        }
         streams.push(BgStream {
             label,
             stream: ronq.core.output.LineStream.new(),

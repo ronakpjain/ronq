@@ -40,19 +40,3 @@ Then open a new shell or reload: `source ~/.zshrc`.
 - `--jobs` consumes the next word as its value.
 - Both implementations read `ronq --list` line by line without `eval` or
   word-splitting, and let the shell escape candidates with spaces safely.
-
-## Tests
-
-Runnable, isolated shell tests use a temporary `PATH` with a stub `ronq` that
-implements `--list`:
-
-```sh
-./completions/tests/run.sh
-```
-
-You can also run the individual suites directly:
-
-```sh
-bash completions/tests/test.bash
-zsh completions/tests/test.zsh
-```

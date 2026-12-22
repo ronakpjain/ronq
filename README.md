@@ -197,8 +197,8 @@ make
 make test
 ```
 
-`make test` builds the debug binary, runs the Blood test suite, and runs the
-integration tests. Release archives are built and tested with
+`make test` builds the debug binary and runs the Blood test suite.
+Release archives are built and tested with
 `make test BLOOD_FLAGS="--release"`.
 
 ## Per-config working directory

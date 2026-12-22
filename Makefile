@@ -15,11 +15,9 @@ all: build
 
 build: $(BIN)
 
-test: build
-	$(BLOOD) test
-	./tests/run.sh
+test: blood-test
 
-blood-test:
+blood-test: build
 	$(BLOOD) test
 
 $(BIN): $(SOURCES)

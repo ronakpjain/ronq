@@ -49,7 +49,7 @@ pub fn exit_failed(exit: std.sys.Exit) -> bool {
     }
 }
 
-fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env } {
     if runner.empty() {
         return true
     }
@@ -76,6 +76,11 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
     let next: u64 = 0u64
     let done_count: u64 = 0u64
     let scratch = std.bytes.Bytes.with_capacity(4096u64)
+    let wait_cursor: u64 = 0u64
+    let single_wait_ns: u64 = 1000000000u64
+    let base_multi_wait_ns: u64 = 1000000u64
+    let max_multi_wait_ns: u64 = 4000000u64
+    let multi_wait_ns: u64 = base_multi_wait_ns
 
     while done_count < total {
         while next < total && active_cmd.len() < limit {
@@ -168,8 +173,66 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
             i += 1u64
         }
 
+        if active_cmd.is_empty() {
+            if next >= total {
+                break
+            }
+            continue
+        }
+
+        if progressed {
+            multi_wait_ns = base_multi_wait_ns
+        }
+
         if !progressed {
-            std.time.sleep(std.time.millis(5i64))
+            // No child is ready right now. Block on one child's pipe readiness
+            // (or exit, once its pipe has reached EOF), rotating the target so
+            // no child is starved. A lone child can wait a long time safely
+            // because its own output, EOF, or exit wakes the wait immediately;
+            // several idle children back off up to 4ms between probes.
+            let timeout_ns = if active_cmd.len() == 1u64 { single_wait_ns } else { multi_wait_ns }
+            let slot = wait_cursor % active_cmd.len()
+            wait_cursor += 1u64
+            let state_index = active_cmd[slot]
+            if !states[state_index].eof {
+                scratch.clear()
+                let got_result: std.Option<u64> = try {
+                    .Some(children[slot].read_stdout_within(mut scratch, timeout_ns)?)
+                } catch {
+                    std.sys.IoError { kind: .TimedOut, path: _ } => .None,
+                    std.sys.IoError { kind: _, path: _ } => .Some(0u64),
+                }
+                if got_result is .Some(got) {
+                    multi_wait_ns = base_multi_wait_ns
+                    if got == 0u64 {
+                        states[state_index].eof = true
+                        let color = states[state_index].color.clone()
+                        let name = states[state_index].name.clone()
+                        states[state_index].stream.finish(color, name)
+                    } else {
+                        let color = states[state_index].color.clone()
+                        let name = states[state_index].name.clone()
+                        let bytes: [u8] = scratch.view_of()
+                        states[state_index].stream.feed(color, name, bytes)
+                    }
+                } else if active_cmd.len() > 1u64 && multi_wait_ns < max_multi_wait_ns {
+                    multi_wait_ns *= 2u64
+                }
+            } else {
+                let exit_result: std.Option<std.sys.Exit> = try {
+                    children[slot].wait_within(timeout_ns)?
+                } catch {
+                    std.sys.IoError { kind: _, path: _ } => .Some(std.sys.Exit.Unknown),
+                }
+                if exit_result is .Some(exit) {
+                    multi_wait_ns = base_multi_wait_ns
+                    if exit_failed(exit) {
+                        succeeded = false
+                    }
+                } else if active_cmd.len() > 1u64 && multi_wait_ns < max_multi_wait_ns {
+                    multi_wait_ns *= 2u64
+                }
+            }
         }
     }
 
@@ -180,12 +243,12 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
 }
 
 /// Spawn all commands and stream their prefixed output until every child exits.
-pub fn CommandRunner.run_all(runner: CommandRunner) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+pub fn CommandRunner.run_all(runner: CommandRunner) needs { std.sys.Process, std.sys.Stdio, std.sys.Env } {
     let _ = execute(runner)
 }
 
 /// Strict raw mode: wait for all commands, returning 0 only if every one succeeds.
-pub fn CommandRunner.run_all_strict(runner: CommandRunner) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+pub fn CommandRunner.run_all_strict(runner: CommandRunner) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env } {
     if execute(runner) {
         0u8
     } else {

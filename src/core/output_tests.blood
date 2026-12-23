@@ -111,3 +111,75 @@ test "LineStream preserves raw non-UTF-8 bytes" {
         }
     }
 }
+
+test "LineStream batches many complete lines from one feed" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let count: u64 = 2000u64
+        let input = std.bytes.Bytes.new()
+        for i in 0..count {
+            input.push_u64(i)
+            input.push_byte('\n')
+        }
+        let stream = ronq.core.output.LineStream.new()
+        stream.feed("\x1b[36m", "batch", input.view_of())
+        let got = std.sys.Stdio.Capture.stdout_bytes()
+        let want = std.bytes.Bytes.new()
+        for i in 0..count {
+            want.push_str("\x1b[36m[batch]\x1b[0m ")
+            want.push_u64(i)
+            want.push_byte('\n')
+        }
+        assert std.slice.eq(got.view_of(), want.view_of())
+    }
+}
+
+test "LineStream streams a long line across many feeds without losing bytes" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let payload = std.bytes.Bytes.with_capacity(150_001u64)
+        for i in 0..150_000u64 {
+            if i % 3u64 == 0u64 {
+                payload.push_byte(0u8)
+            } else if i % 3u64 == 1u64 {
+                payload.push_byte(0xffu8)
+            } else {
+                payload.push_byte('x')
+            }
+        }
+        payload.push_byte('\n')
+        let stream = ronq.core.output.LineStream.new()
+        let at: u64 = 0u64
+        while at < payload.len() {
+            let end = std.num.min(at + 997u64, payload.len())
+            stream.feed("\x1b[35m", "long", payload.view_range(at, end))
+            at = end
+        }
+        let got = std.sys.Stdio.Capture.stdout_bytes()
+        let want = std.bytes.Bytes.with_capacity(150_015u64)
+        want.push_str("\x1b[35m[long]\x1b[0m ")
+        want.push_bytes(payload.view_of())
+        assert std.slice.eq(got.view_of(), want.view_of())
+    }
+}
+
+test "LineStream finish flushes a long partial line in bounded chunks" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        let payload = std.bytes.Bytes.with_capacity(120_000u64)
+        for i in 0..120_000u64 {
+            payload.push_byte('z')
+        }
+        let stream = ronq.core.output.LineStream.new()
+        let at: u64 = 0u64
+        while at < payload.len() {
+            let end = std.num.min(at + 1009u64, payload.len())
+            stream.feed("\x1b[33m", "tail", payload.view_range(at, end))
+            at = end
+        }
+        stream.finish("\x1b[33m", "tail")
+        let got = std.sys.Stdio.Capture.stdout_bytes()
+        let want = std.bytes.Bytes.with_capacity(120_009u64)
+        want.push_str("[tail] ")
+        want.push_bytes(payload.view_of())
+        assert std.slice.eq(got.view_of(), want.view_of())
+    }
+}

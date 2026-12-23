@@ -1,5 +1,7 @@
 namespace ronq.core.output
 
+const WRITE_CHUNK: u64 = 65_536u64
+
 /// Accumulates bytes from one command stream and emits prefixed lines.
 pub struct LineStream {
     pub pending: std.bytes.Bytes,
@@ -36,13 +38,17 @@ pub fn format_line(color: str, name: str, line: [u8]) -> std.bytes.Bytes needs {
 
 /// Write one prefixed line to standard output, returning whether it landed.
 pub fn emit_line(color: str, name: str, line: [u8]) -> bool needs { std.sys.Stdio, std.sys.Env } {
-    let out = format_line(color, name, line)
-    try {
-        std.sys.Stdio.write_out(out.view_of())?
-        true
-    } catch {
-        std.sys.IoError { kind: _, path: _ } => false,
+    if line.len() + color.len() + name.len() + 10u64 <= WRITE_CHUNK {
+        let out = format_line(color, name, line)
+        let ok = try {
+            std.sys.Stdio.write_out(out.view_of())?
+            true
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => false,
+        }
+        return ok
     }
+    emit_slice(color, name, line)
 }
 
 /// Write one prefixed error line to standard error, returning whether it landed.
@@ -62,34 +68,115 @@ pub fn emit_error(color: str, name: str, message: str) -> bool needs { std.sys.S
 
 /// Index of the first newline byte in `bytes`.
 pub fn find_newline(bytes: [u8]) -> Option<u64> {
-    for i in 0..bytes.len() {
-        let newline: u8 = '\n'
-        if bytes[i] == newline {
-            return .Some(i)
-        }
+    std.bytes.find_byte_opt(bytes, '\n')
+}
+
+fn write_batch(mut batch: std.bytes.Bytes) -> bool needs { std.sys.Stdio } {
+    if batch.is_empty() {
+        return true
     }
-    .None
+    let ok = try {
+        std.sys.Stdio.write_out(batch.view_of())?
+        true
+    } catch {
+        std.sys.IoError { kind: _, path: _ } => false,
+    }
+    batch.clear()
+    ok
+}
+
+fn write_bounded(bytes: [u8]) -> bool needs { std.sys.Stdio } {
+    let total = bytes.len()
+    let at: u64 = 0u64
+    while at < total {
+        let end = std.num.min(at + WRITE_CHUNK, total)
+        let ok = try {
+            std.sys.Stdio.write_out(bytes[at..end])?
+            true
+        } catch {
+            std.sys.IoError { kind: _, path: _ } => false,
+        }
+        if !ok {
+            return false
+        }
+        at = end
+    }
+    true
+}
+
+fn emit_slice(color: str, name: str, line: [u8]) -> bool needs { std.sys.Stdio, std.sys.Env } {
+    let prefix = std.bytes.Bytes.with_capacity(64u64 + name.len())
+    append_prefix(mut prefix, color, name)
+    if prefix.len() + line.len() <= WRITE_CHUNK {
+        let batch = std.bytes.Bytes.with_capacity(prefix.len() + line.len())
+        batch.push_bytes(prefix.view_of())
+        batch.push_bytes(line)
+        return write_batch(mut batch)
+    }
+    let prefix_ok = write_bounded(prefix.view_of())
+    let line_ok = write_bounded(line)
+    prefix_ok && line_ok
+}
+
+fn drain_from(mut stream: LineStream, color: str, name: str, scanned_from: u64) needs { std.sys.Stdio, std.sys.Env } {
+    let total = stream.pending.len()
+    if scanned_from >= total {
+        return
+    }
+    let buf: [u8] = stream.pending.view_of()
+    let first = match find_newline(buf[scanned_from..total]) {
+        .Some(rel) => scanned_from + rel,
+        .None => return,
+    }
+    let prefix = std.bytes.Bytes.with_capacity(64u64 + name.len())
+    append_prefix(mut prefix, color, name)
+    let prefix_bytes: [u8] = prefix.view_of()
+    let batch = std.bytes.Bytes.with_capacity(std.num.min(WRITE_CHUNK, total * 8u64 + 64u64))
+    let line_start: u64 = 0u64
+    let nl = first
+    while true {
+        let end = nl + 1u64
+        let line_len = end - line_start
+        let line_total = prefix_bytes.len() + line_len
+        if line_total > WRITE_CHUNK {
+            if !batch.is_empty() {
+                let _ = write_batch(mut batch)
+            }
+            let _ = write_bounded(prefix_bytes)
+            let _ = write_bounded(buf[line_start..end])
+        } else {
+            if !batch.is_empty() && batch.len() + line_total > WRITE_CHUNK {
+                let _ = write_batch(mut batch)
+            }
+            batch.push_bytes(prefix_bytes)
+            batch.push_bytes(buf[line_start..end])
+        }
+        line_start = end
+        if line_start >= total {
+            break
+        }
+        let next = match find_newline(buf[line_start..total]) {
+            .Some(rel) => line_start + rel,
+            .None => break,
+        }
+        nl = next
+    }
+    let _ = write_batch(mut batch)
+    if line_start > 0u64 {
+        stream.pending.consume(line_start)
+    }
 }
 
 /// Emit every complete line currently buffered.
 pub fn LineStream.drain_lines(mut stream: LineStream, color: str, name: str) needs { std.sys.Stdio, std.sys.Env } {
-    loop {
-        let found = find_newline(stream.pending.view_of())
-        if found is .Some(index) {
-            let end = index + 1u64
-            let line_slice: [u8] = stream.pending.view_range(0u64, end)
-            let _ = emit_line(color, name, line_slice)
-            stream.pending.consume(end)
-        } else {
-            break
-        }
-    }
+    drain_from(mut stream, color, name, 0u64)
 }
 
 /// Append `chunk` and emit all complete lines.
 pub fn LineStream.feed(mut stream: LineStream, color: str, name: str, chunk: [u8]) needs { std.sys.Stdio, std.sys.Env } {
+    let old_len = stream.pending.len()
     stream.pending.push_bytes(chunk)
-    stream.drain_lines(color, name)
+    drain_from(mut stream, color, name, old_len)
 }
 
 /// Flush a trailing partial line and clear the stream.

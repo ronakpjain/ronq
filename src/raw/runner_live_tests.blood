@@ -56,6 +56,17 @@ test "strict runner waits for all commands and fails on nonzero exit" {
     }
 }
 
+test "strict runner waits for status after early pipe closure and refills the slot" {
+    provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        let runner = ronq.raw.runner.CommandRunner.new()
+        runner.set_jobs(1u64)
+        runner.add("exec 1>&- 2>&-; sleep 0.03; exit 7")
+        runner.add("printf next")
+        assert runner.run_all_strict() == 1u8
+        assert std.sys.Stdio.Capture.stdout_text()?.ends_with("next")
+    }
+}
+
 test "strict runner fails when a command is terminated by a signal" {
     provide { std.sys.SystemProcess, std.sys.Stdio.Capture, std.sys.Clock.Live, std.sys.Env.Test } {
         let runner = ronq.raw.runner.CommandRunner.new()

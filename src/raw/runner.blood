@@ -76,11 +76,8 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
     let next: u64 = 0u64
     let done_count: u64 = 0u64
     let scratch = std.bytes.Bytes.with_capacity(4096u64)
-    let wait_cursor: u64 = 0u64
-    let single_wait_ns: u64 = 1000000000u64
-    let base_multi_wait_ns: u64 = 1000000u64
-    let max_multi_wait_ns: u64 = 4000000u64
-    let multi_wait_ns: u64 = base_multi_wait_ns
+    let wait_cursor = 0u64
+    let wait_ns = 0u64
 
     while done_count < total {
         while next < total && active_cmd.len() < limit {
@@ -111,13 +108,18 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
         }
 
         let progressed = false
+        // After an idle scan, rotate the one child allowed to block. Probe
+        // every other pipe without waiting, including any swapped-in child.
+        let slot = wait_cursor % active_cmd.len()
+        let block_ns = if active_cmd.len() == 1 { 1_000_000_000u64 } else { wait_ns }
         let i: u64 = 0u64
         while i < active_cmd.len() {
             let state_index = active_cmd[i]
+            let timeout = if i == slot && !progressed { block_ns } else { 0u64 }
             if !states[state_index].eof {
                 scratch.clear()
                 let got_result: std.Option<u64> = try {
-                    .Some(children[i].read_stdout_within(mut scratch, 0u64)?)
+                    .Some(children[i].read_stdout_within(mut scratch, timeout)?)
                 } catch {
                     std.sys.IoError { kind: .TimedOut, path: _ } => .None,
                     std.sys.IoError { kind: _, path: _ } => .Some(0u64),
@@ -140,7 +142,7 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
 
             if states[state_index].eof && !states[state_index].done {
                 let exit_result: std.Option<std.sys.Exit> = try {
-                    children[i].wait_within(0u64)?
+                    children[i].wait_within(if progressed { 0u64 } else { timeout })?
                 } catch {
                     std.sys.IoError { kind: _, path: _ } => .Some(std.sys.Exit.Unknown),
                 }
@@ -173,66 +175,11 @@ fn execute(runner: CommandRunner) -> bool needs { std.sys.Process, std.sys.Stdio
             i += 1u64
         }
 
-        if active_cmd.is_empty() {
-            if next >= total {
-                break
-            }
-            continue
-        }
-
         if progressed {
-            multi_wait_ns = base_multi_wait_ns
-        }
-
-        if !progressed {
-            // No child is ready right now. Block on one child's pipe readiness
-            // (or exit, once its pipe has reached EOF), rotating the target so
-            // no child is starved. A lone child can wait a long time safely
-            // because its own output, EOF, or exit wakes the wait immediately;
-            // several idle children back off up to 4ms between probes.
-            let timeout_ns = if active_cmd.len() == 1u64 { single_wait_ns } else { multi_wait_ns }
-            let slot = wait_cursor % active_cmd.len()
-            wait_cursor += 1u64
-            let state_index = active_cmd[slot]
-            if !states[state_index].eof {
-                scratch.clear()
-                let got_result: std.Option<u64> = try {
-                    .Some(children[slot].read_stdout_within(mut scratch, timeout_ns)?)
-                } catch {
-                    std.sys.IoError { kind: .TimedOut, path: _ } => .None,
-                    std.sys.IoError { kind: _, path: _ } => .Some(0u64),
-                }
-                if got_result is .Some(got) {
-                    multi_wait_ns = base_multi_wait_ns
-                    if got == 0u64 {
-                        states[state_index].eof = true
-                        let color = states[state_index].color.clone()
-                        let name = states[state_index].name.clone()
-                        states[state_index].stream.finish(color, name)
-                    } else {
-                        let color = states[state_index].color.clone()
-                        let name = states[state_index].name.clone()
-                        let bytes: [u8] = scratch.view_of()
-                        states[state_index].stream.feed(color, name, bytes)
-                    }
-                } else if active_cmd.len() > 1u64 && multi_wait_ns < max_multi_wait_ns {
-                    multi_wait_ns *= 2u64
-                }
-            } else {
-                let exit_result: std.Option<std.sys.Exit> = try {
-                    children[slot].wait_within(timeout_ns)?
-                } catch {
-                    std.sys.IoError { kind: _, path: _ } => .Some(std.sys.Exit.Unknown),
-                }
-                if exit_result is .Some(exit) {
-                    multi_wait_ns = base_multi_wait_ns
-                    if exit_failed(exit) {
-                        succeeded = false
-                    }
-                } else if active_cmd.len() > 1u64 && multi_wait_ns < max_multi_wait_ns {
-                    multi_wait_ns *= 2u64
-                }
-            }
+            wait_ns = 0u64
+        } else {
+            if wait_ns > 0 { wait_cursor += 1 }
+            wait_ns = std.num.clamp(wait_ns * 2, 1_000_000u64, 4_000_000u64)
         }
     }
 

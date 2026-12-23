@@ -207,20 +207,20 @@ Tagged releases (`v*`) publish prebuilt archives and a `SHA256SUMS` file:
 
 | Archive | Platform |
 | --- | --- |
-| `ronq-v1.1.0-linux-x86_64.tar.gz` | Linux x86_64, built on Ubuntu 24.04 |
-| `ronq-v1.1.0-macos-arm64.tar.gz` | macOS arm64 (Apple Silicon), built on macOS 26 |
+| `ronq-v1.1.1-linux-x86_64.tar.gz` | Linux x86_64, built on Ubuntu 24.04 |
+| `ronq-v1.1.1-macos-arm64.tar.gz` | macOS arm64 (Apple Silicon), built on macOS 26 |
 
 Download your platform's archive and `SHA256SUMS`. Extract only after the
 checksum command prints `OK` for that archive:
 
 ```sh
 # Linux
-grep '  ronq-v1.1.0-linux-x86_64.tar.gz$' SHA256SUMS | sha256sum -c -
-tar -xzf ronq-v1.1.0-linux-x86_64.tar.gz
+grep '  ronq-v1.1.1-linux-x86_64.tar.gz$' SHA256SUMS | sha256sum -c -
+tar -xzf ronq-v1.1.1-linux-x86_64.tar.gz
 
 # macOS
-grep '  ronq-v1.1.0-macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -
-tar -xzf ronq-v1.1.0-macos-arm64.tar.gz
+grep '  ronq-v1.1.1-macos-arm64.tar.gz$' SHA256SUMS | shasum -a 256 -c -
+tar -xzf ronq-v1.1.1-macos-arm64.tar.gz
 ```
 
 Each archive contains the `ronq` binary and this README in a directory named
